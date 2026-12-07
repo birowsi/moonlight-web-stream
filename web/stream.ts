@@ -4,7 +4,7 @@ import { Component } from "./component/index.js";
 import { showNotification } from "./component/notification.js";
 import { InfoEvent, Stream } from "./stream/index.js"
 import { getModalBackground, Modal, showMessage, showModal } from "./component/modal/index.js";
-import { getSidebarRoot, setSidebar, setSidebarExtended, setSidebarStyle, Sidebar } from "./component/sidebar/index.js";
+import { getSidebarRoot, isSidebarExtended, setSidebar, setSidebarExtended, setSidebarStyle, Sidebar } from "./component/sidebar/index.js";
 import { defaultStreamInputConfig, MouseMode, ScreenKeyboardSetVisibleEvent, StreamInputConfig } from "./stream/input.js";
 import { getLocalStreamSettings, setLocalStreamSettings, Settings } from "./component/settings_menu.js";
 import { SelectComponent } from "./component/input.js";
@@ -171,8 +171,33 @@ class ViewerApp implements Component {
         this.updateStreamTransform()
 
         // Configure input
+        const inputElement = document.getElementById("input")
+        if (inputElement instanceof HTMLTextAreaElement) {
+            this.resetInputTrap(inputElement)
+            inputElement.addEventListener("input", () => {
+                this.resetInputTrap(inputElement)
+            })
+        }
+        window.addEventListener("keydown", (event) => {
+            if (!this.shouldIgnoreGlobalKeyboardEvent(event)) {
+                this.onKeyDown(event)
+            }
+        }, { capture: true, passive: false })
+        window.addEventListener("keyup", (event) => {
+            if (!this.shouldIgnoreGlobalKeyboardEvent(event)) {
+                this.onKeyUp(event)
+            }
+        }, { capture: true, passive: false })
+        window.addEventListener("paste", (event) => {
+            if (!this.shouldIgnoreGlobalKeyboardEvent(event)) {
+                this.onPaste(event)
+            }
+        }, { capture: true })
+
         this.addListeners(document)
-        this.addListeners(document.getElementById("input") as HTMLDivElement)
+        if (inputElement) {
+            this.addListeners(inputElement)
+        }
 
         window.addEventListener("blur", () => {
             this.stream.getInput().raiseAllKeys()
@@ -215,10 +240,6 @@ class ViewerApp implements Component {
         }
     }
     private addListeners(element: GlobalEventHandlers) {
-        element.addEventListener("keydown", this.onKeyDown.bind(this), { passive: false })
-        element.addEventListener("keyup", this.onKeyUp.bind(this), { passive: false })
-        element.addEventListener("paste", this.onPaste.bind(this))
-
         element.addEventListener("mousedown", this.onMouseButtonDown.bind(this), { passive: false })
         element.addEventListener("mouseup", this.onMouseButtonUp.bind(this), { passive: false })
         element.addEventListener("mousemove", this.onMouseMove.bind(this), { passive: false })
@@ -295,10 +316,42 @@ class ViewerApp implements Component {
         this.stream.handleForegroundReturn()
     }
 
+    private resetInputTrap(inputElement: HTMLTextAreaElement) {
+        const sentinel = " \n \n "
+        if (inputElement.value !== sentinel) {
+            inputElement.value = sentinel
+        }
+        try {
+            inputElement.setSelectionRange(2, 2)
+        } catch (_e) { }
+    }
+
+    private shouldIgnoreGlobalKeyboardEvent(event: Event): boolean {
+        const modalOverlay = getModalBackground()
+        if (modalOverlay && !modalOverlay.classList.contains("modal-disabled")) {
+            return true
+        }
+        const sidebarRoot = getSidebarRoot()
+        if (isSidebarExtended() && sidebarRoot && event.target instanceof Node && sidebarRoot.contains(event.target)) {
+            return true
+        }
+        if (this.sidebar.getScreenKeyboard().isVisible() && event.target === this.sidebar.getScreenKeyboard().getHiddenElement()) {
+            return true
+        }
+        return false
+    }
+
     focusInput() {
         if (this.stream.getInput().getCurrentPredictedTouchAction() != "screenKeyboard" && !this.sidebar.getScreenKeyboard().isVisible()) {
-            const inputElement = document.getElementById("input") as HTMLDivElement
-            inputElement.focus()
+            const inputElement = document.getElementById("input")
+            if (inputElement instanceof HTMLElement) {
+                if (document.activeElement !== inputElement) {
+                    inputElement.focus({ preventScroll: true })
+                }
+                if (inputElement instanceof HTMLTextAreaElement) {
+                    this.resetInputTrap(inputElement)
+                }
+            }
         }
     }
 

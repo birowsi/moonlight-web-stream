@@ -974,6 +974,27 @@ html.stream-immersive .sidebar-overlay:not(.sidebar-show) .sidebar-button {
     translate: 200vw 200vh;
 }
 
+.stream-input-trap {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 2px;
+    height: 2px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    resize: none;
+    opacity: 0.001;
+    pointer-events: none;
+    background: transparent;
+    color: transparent;
+    caret-color: transparent;
+    font-size: 16px;
+    line-height: 1;
+    overflow: hidden;
+}
+
 .stream-keyboard-floating-button {
     position: fixed;
     top: var(--stream-keyboard-button-top, 50%);
