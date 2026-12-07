@@ -100,11 +100,38 @@ export class VideoElementRenderer implements TrackVideoRenderer, VideoRenderer {
 
     setTrack(track: MediaStreamTrack): void {
         if (this.oldTrack) {
+            this.oldTrack.onunmute = null
             this.stream.removeTrack(this.oldTrack)
         }
 
+        track.onunmute = () => {
+            if (this.videoElement.paused) {
+                this.videoElement.play().catch(() => { })
+            }
+        }
         this.stream.addTrack(track)
         this.oldTrack = track
+        if (this.videoElement.paused) {
+            this.videoElement.play().catch(() => { })
+        }
+    }
+
+    isTrackEnded(): boolean {
+        return Boolean(this.oldTrack && this.oldTrack.readyState === "ended")
+    }
+
+    isPlaybackStalled(): boolean {
+        return this.videoElement.paused || this.videoElement.ended || this.videoElement.readyState < 2 || this.isTrackEnded()
+    }
+
+    resumePlayback(forceRebind = false): void {
+        if (forceRebind && this.oldTrack) {
+            this.videoElement.srcObject = null
+            this.videoElement.srcObject = this.stream
+        }
+        if (this.videoElement.paused || forceRebind) {
+            this.videoElement.play().catch(() => { })
+        }
     }
 
     pollRequestIdr(): boolean {
@@ -207,6 +234,37 @@ export class UrlVideoElementRenderer implements UrlVideoRenderer, VideoRenderer 
 
     setUrl(src: string): void {
         this.videoElement.src = src
+    }
+
+    seekToLatest(): void {
+        const buffered = this.videoElement.buffered
+
+        if (buffered.length === 0) {
+            return
+        }
+
+        const latestEnd = buffered.end(buffered.length - 1)
+        const target = Math.max(
+            buffered.start(buffered.length - 1),
+            latestEnd - 0.1,
+        )
+
+        this.videoElement.currentTime = target
+    }
+
+    isPlaybackStalled(): boolean {
+        return this.videoElement.paused || this.videoElement.ended || this.videoElement.readyState < 2
+    }
+
+    resumePlayback(forceRebind = false): void {
+        if (forceRebind && this.videoElement.src) {
+            const currentSrc = this.videoElement.src
+            this.videoElement.src = ""
+            this.videoElement.src = currentSrc
+        }
+        if (this.videoElement.paused || forceRebind) {
+            this.videoElement.play().catch(() => { })
+        }
     }
 
     pollRequestIdr(): boolean {

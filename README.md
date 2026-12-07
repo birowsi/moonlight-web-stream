@@ -1,3 +1,30 @@
+# Moonlight Web (Custom Fork)
+
+`MrCreativ3001/moonlight-web-stream` `v2.10.0` 기반의 개인 커스텀 포크입니다. 아이패드(Chrome / Safari PWA) 환경에서의 사용성과 화면/입력 문제를 개선했고, `v3.x` 업스트림의 프론트엔드 버그픽스 일부를 반영했습니다.
+
+## 추가 / 개선된 기능
+
+- **아이패드 백그라운드 음악 유지 (브라우저 오디오 끄기)**
+  - 스트림 사이드바 하단과 설정 메뉴에 브라우저 오디오 끄기 옵션을 추가했습니다.
+  - 켜두면 WebRTC 오디오를 `inactive`로 협상하고 `<audio>` / `AudioContext`를 생성하지 않아, 아이패드 크롬에서 음악을 틀어두고 접속해도 음악이 끊기지 않습니다.
+- **앱 전환(Alt-Tab) 후 멈춤 방지 및 자동 재연결**
+  - 아이패드에서 다른 앱으로 나갔다 돌아올 때 일시정지된 `<video>`를 자동 재생 재개하고, 백그라운드에서 WebRTC/WebSocket이 끊긴 경우 탭을 닫지 않고 제자리에서 자동 재연결합니다.
+  - 사이드바 하단에 수동 `재연결` 버튼도 추가했습니다.
+- **사이드바 하단 간편 전환 & 화면 배율/채우기**
+  - 사이드바 맨 아래 버튼으로 터치 모드(`터치` ↔ `포인트 및 드래그`)를 바로 전환할 수 있습니다.
+  - 사이드바에 화면 배율(100~200%), 꽉 채우기(레터박스 제거), 상하좌우 패닝 슬라이더를 추가했고, 설정에 UI 배율(100~150%) 옵션을 넣었습니다.
+- **iPadOS / Apple 키보드 및 터치 입력 수정**
+  - `Win` / `Cmd` 포함 단축키 입력 시 키업 이벤트 누락으로 키가 눌린 채 고정되는 문제를 수정했습니다.
+  - Apple 기기 CapsLock 한/영 전환 키 처리 및 Sunshine 가상 터치용 음수 터치 ID 매핑을 보완했습니다.
+  - 브라우저 전체 화면이 제한되는 iPadOS 환경에서 뷰포트 풀스크린 폴백과 화면 키보드 오프셋 보정을 적용했습니다.
+- **업스트림 `v3.x` 프론트엔드 수정사항 반영**
+  - 타임스탬프 랩어라운드/세션 재시작 시 음수 프레임 duration으로 WebCodecs `EncodedVideoChunk`가 죽는 문제 수정
+  - 해상도/FPS에 맞춰 `VideoDecoder` 코덱 레벨 문자열을 동적으로 계산해 720p 이상에서 소프트웨어 디코딩으로 빠지는 문제 수정
+  - H.264 Filler NALU(type 12) 필터링 및 `MediaSourceDecoder` 탭 전환 복구 처리
+- **Windows VDD / 네트워크 보조 스크립트** (`scripts/windows/`)
+  - 가상 디스플레이(MttVDD) 세션 전환, DPI 스케일링, 어댑터 메트릭 및 방화벽 설정용 PowerShell/배치 스크립트를 포함합니다.
+
+---
 
 # Moonlight Web
 An unofficial [Moonlight Client](https://moonlight-stream.org/) allowing you to stream your pc to the Web.
