@@ -274,6 +274,10 @@ const VK_MAPPINGS: Record<string, number | null> = {
     ArrowRight: StreamKeys.VK_RIGHT,
     ArrowDown: StreamKeys.VK_DOWN,
     ArrowUp: StreamKeys.VK_UP,
+    UIKeyInputLeftArrow: StreamKeys.VK_LEFT,
+    UIKeyInputRightArrow: StreamKeys.VK_RIGHT,
+    UIKeyInputDownArrow: StreamKeys.VK_DOWN,
+    UIKeyInputUpArrow: StreamKeys.VK_UP,
     // -- Linux
     // Escape: StreamKeys.VK_ESCAPE,
     // Digit1: StreamKeys.VK_KEY_1,
@@ -591,10 +595,20 @@ const VK_MAPPINGS: Record<string, number | null> = {
     // Fn: null,
 }
 
+const KEYCODE_ARROW_FALLBACK: Record<number, number> = {
+    37: StreamKeys.VK_LEFT,
+    38: StreamKeys.VK_UP,
+    39: StreamKeys.VK_RIGHT,
+    40: StreamKeys.VK_DOWN,
+}
+
 export function convertToKey(event: KeyboardEvent): number | null {
     let key = VK_MAPPINGS[event.code] ?? null
     if (key == null) {
         key = VK_MAPPINGS[event.key] ?? null
+    }
+    if (key == null && event.keyCode in KEYCODE_ARROW_FALLBACK) {
+        key = KEYCODE_ARROW_FALLBACK[event.keyCode]
     }
     return key
 }

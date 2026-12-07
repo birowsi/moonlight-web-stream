@@ -39,8 +39,13 @@ export function setSidebarExtended(extended: boolean) {
 
     if (extended) {
         sidebarRoot?.classList.add("sidebar-show")
+        sidebarComponent?.extended()
     } else {
         sidebarRoot?.classList.remove("sidebar-show")
+        if (sidebarRoot && document.activeElement instanceof HTMLElement && sidebarRoot.contains(document.activeElement)) {
+            document.activeElement.blur()
+        }
+        sidebarComponent?.unextend()
     }
     sidebarExtended = extended
 }

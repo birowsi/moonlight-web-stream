@@ -295,7 +295,7 @@ class ViewerApp implements Component {
         this.stream.handleForegroundReturn()
     }
 
-    private focusInput() {
+    focusInput() {
         if (this.stream.getInput().getCurrentPredictedTouchAction() != "screenKeyboard" && !this.sidebar.getScreenKeyboard().isVisible()) {
             const inputElement = document.getElementById("input") as HTMLDivElement
             inputElement.focus()
@@ -1586,7 +1586,7 @@ class ViewerSidebar implements Component, Sidebar {
 
     }
     unextend(): void {
-
+        this.app.focusInput()
     }
 
     mount(parent: HTMLElement): void {
