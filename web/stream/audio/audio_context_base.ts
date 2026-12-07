@@ -49,6 +49,19 @@ export abstract class AudioContextBasePipe implements NodeAudioPlayer {
         this.audioContext?.close()
     }
 
+    setMuted(muted: boolean): void {
+        if (this.audioContext) {
+            if (muted) {
+                this.audioContext.suspend().catch(() => { })
+            } else {
+                this.audioContext.resume().catch(() => { })
+            }
+        }
+        if (this.base && "setMuted" in this.base && typeof (this.base as any).setMuted == "function") {
+            return (this.base as any).setMuted(...arguments)
+        }
+    }
+
     onUserInteraction(): void {
         if (this.base && "onUserInteraction" in this.base && typeof this.base.onUserInteraction == "function") {
             return this.base.onUserInteraction(...arguments)

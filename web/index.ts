@@ -13,7 +13,7 @@ import { getLocalStreamSettings, globalDefaultSettings, setLocalStreamSettings, 
 import { adoptRoleDefaultLanguage, getCurrentLanguage, getTranslations } from "./i18n.js";
 import { setTouchContextMenuEnabled } from "./polyfill/ios_right_click.js";
 import { buildUrl } from "./config_.js";
-import { setStyle as setPageStyle } from "./styles/index.js";
+import { setStyle as setPageStyle, applyUiScale } from "./styles/index.js";
 
 let I = getTranslations(getCurrentLanguage())
 
@@ -249,6 +249,7 @@ class MainApp implements Component {
         setLocalStreamSettings(newSettings)
         // apply style
         setPageStyle(newSettings.pageStyle)
+        applyUiScale(newSettings.uiScale)
 
         if (previousLanguage !== newSettings.language) {
             window.location.reload()

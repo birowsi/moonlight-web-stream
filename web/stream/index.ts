@@ -4,6 +4,7 @@ import { showNotification } from "../component/notification.js"
 import { Component } from "../component/index.js"
 import { Settings, TransportType } from "../component/settings_menu.js"
 import { AudioPlayer } from "./audio/index.js"
+import { DisabledAudioPlayer } from "./audio/disabled_player.js"
 import { buildAudioPipeline } from "./audio/pipeline.js"
 import { BIG_BUFFER, ByteBuffer } from "./buffer.js"
 import { defaultStreamInputConfig, StreamInput } from "./input.js"
@@ -27,6 +28,7 @@ export type InfoEvent = CustomEvent<
     { type: "serverMessage", message: string } |
     { type: "connectionComplete", capabilities: StreamCapabilities } |
     { type: "videoReady" } |
+    { type: "reconnecting", reason: string } |
     { type: "connectionStatus", status: ConnectionStatus } |
     { type: "addDebugLine", line: string, additional?: LogMessageInfo }
 >
@@ -118,6 +120,15 @@ export class Stream implements Component {
     private hasConnectionComplete = false
     private hasVideoReady = false
     private hasDispatchedVideoReady = false
+    private clientAudioMuted: boolean
+    private startedWithMutedAudio: boolean
+    private manuallyStopped = false
+    private isReconnecting = false
+    private isSwitchingTransport = false
+    private needsReconnectOnForeground = false
+    private connectionGeneration = 0
+    private autoReconnectAttempts = 0
+    private foregroundRecoveryTimer: number | null = null
 
     constructor(api: Api, hostId: number, appId: number, settings: Settings, viewerScreenSize: [number, number], permissions: StreamPermissions) {
         this.logger.addInfoListener((info, type) => {
@@ -131,6 +142,9 @@ export class Stream implements Component {
 
         this.permissions = permissions
         this.settings = settings
+        this.clientAudioMuted = Boolean(settings.muteClientAudio)
+        this.startedWithMutedAudio = this.clientAudioMuted
+        this.applyBrowserAudioSessionPolicy()
 
         this.streamerSize = getStreamerSize(settings, viewerScreenSize)
 
@@ -261,6 +275,9 @@ export class Stream implements Component {
                 })
             ])
 
+            this.autoReconnectAttempts = 0
+            this.isReconnecting = false
+            this.needsReconnectOnForeground = false
             this.markConnectionComplete()
         } else if ("ConnectionTerminated" in message) {
             const code = message.ConnectionTerminated.error_code
@@ -292,13 +309,18 @@ export class Stream implements Component {
     }
 
     async startConnection() {
+        const gen = ++this.connectionGeneration
         this.debugLog(`Permissions: ${JSON.stringify(this.permissions)}`)
 
         const desiredTransport = this.transportOverride ?? this.settings.dataTransport
         this.debugLog(`Using transport: ${desiredTransport}`)
 
+        let shutdownReason: unknown = null
         if (desiredTransport == "auto") {
-            let shutdownReason = await this.tryWebRTCTransport()
+            shutdownReason = await this.tryWebRTCTransport()
+            if (this.connectionGeneration !== gen || this.manuallyStopped) {
+                return
+            }
 
             if (shutdownReason == "failednoconnect") {
                 this.debugLog("Failed to establish WebRTC connection. Falling back to Web Socket transport.", { type: "ifErrorDescription" })
@@ -306,9 +328,30 @@ export class Stream implements Component {
                 return
             }
         } else if (desiredTransport == "webrtc") {
-            await this.tryWebRTCTransport()
+            shutdownReason = await this.tryWebRTCTransport()
         } else if (desiredTransport == "websocket") {
-            await this.tryWebSocketTransport()
+            shutdownReason = await this.tryWebSocketTransport()
+        }
+
+        if (this.connectionGeneration !== gen || this.manuallyStopped) {
+            return
+        }
+
+        if (document.visibilityState !== "visible") {
+            this.needsReconnectOnForeground = true
+            this.debugLog(`Connection closed (${shutdownReason}) while hidden -> waiting for foreground to reconnect`)
+            return
+        }
+
+        if (this.autoReconnectAttempts < 3) {
+            this.autoReconnectAttempts++
+            this.debugLog(`Connection closed (${shutdownReason}) -> auto reconnecting (${this.autoReconnectAttempts}/3)...`)
+            window.setTimeout(() => {
+                if (this.connectionGeneration === gen && !this.manuallyStopped) {
+                    void this.reconnect(`auto-${shutdownReason ?? "closed"}`)
+                }
+            }, 800)
+            return
         }
 
         this.debugLog("Tried all configured transport options but no connection was possible", { type: "fatal" })
@@ -336,7 +379,7 @@ export class Stream implements Component {
             if (this.ws !== ws) {
                 return
             }
-            this.onWsClose()
+            this.onWsClose(ws)
         })
         ws.addEventListener("message", (event) => {
             if (this.ws !== ws) {
@@ -358,6 +401,8 @@ export class Stream implements Component {
         })
     }
     private async restartWithFreshTransportFallback(transport: TransportType): Promise<void> {
+        this.isSwitchingTransport = true
+        this.connectionGeneration++
         this.transportOverride = transport
         this.resetVideoReadyState()
 
@@ -383,6 +428,7 @@ export class Stream implements Component {
         await new Promise((resolve) => window.setTimeout(resolve, FALLBACK_RECONNECT_DELAY_MS))
 
         this.ws = this.createControlWebSocket()
+        this.isSwitchingTransport = false
         this.sendInitMessage()
     }
 
@@ -515,7 +561,9 @@ export class Stream implements Component {
             return "failednoconnect"
         }
 
-        const transport = new WebRTCTransport(this.logger)
+        const transport = new WebRTCTransport(this.logger, {
+            muteAudio: this.clientAudioMuted
+        })
         transport.onsendmessage = (message) => this.sendWsMessage({ WebRtc: message })
 
         transport.initPeer({
@@ -725,6 +773,16 @@ export class Stream implements Component {
         })
 
         const audio = this.transport?.getChannel(TransportChannelId.HOST_AUDIO)
+        if (this.clientAudioMuted) {
+            const audioPlayer = new DisabledAudioPlayer()
+            audioPlayer.mount(this.divElement)
+            if (audio.type == "audiotrack") {
+                audio.addTrackListener((track) => audioPlayer.setTrack(track))
+            }
+            this.audioPlayer = audioPlayer
+            this.debugLog("Client audio is muted -> skipping browser audio playback")
+            return true
+        }
         if (audio.type == "audiotrack") {
             const { audioPlayer, error } = await buildAudioPipeline("audiotrack", this.settings, this.logger)
 
@@ -804,6 +862,31 @@ export class Stream implements Component {
         return this.audioPlayer
     }
 
+    private applyBrowserAudioSessionPolicy(): void {
+        try {
+            if ("audioSession" in navigator && (navigator as any).audioSession) {
+                (navigator as any).audioSession.type = this.clientAudioMuted ? "ambient" : "auto"
+            }
+        } catch (_err) { }
+    }
+
+    isClientAudioMuted(): boolean {
+        return this.clientAudioMuted
+    }
+
+    setClientAudioMuted(muted: boolean): { needsReload: boolean } {
+        const nextMuted = Boolean(muted)
+        this.clientAudioMuted = nextMuted
+        this.applyBrowserAudioSessionPolicy()
+        if (!nextMuted && this.startedWithMutedAudio) {
+            return { needsReload: true }
+        }
+        if (this.audioPlayer && "setMuted" in this.audioPlayer && typeof (this.audioPlayer as any).setMuted === "function") {
+            (this.audioPlayer as any).setMuted(nextMuted)
+        }
+        return { needsReload: false }
+    }
+
     // -- Raw Web Socket stuff
     private wsSendBuffer: Array<string> = []
 
@@ -814,8 +897,124 @@ export class Stream implements Component {
             this.ws.send(raw)
         }
     }
-    private onWsClose() {
+    private onWsClose(ws: WebSocket) {
         this.debugLog(`Web Socket Closed`)
+        if (this.ws !== ws || this.manuallyStopped || this.isReconnecting || this.isSwitchingTransport) {
+            return
+        }
+        if (document.visibilityState !== "visible") {
+            this.needsReconnectOnForeground = true
+            return
+        }
+        void this.reconnect("websocket-closed")
+    }
+
+    async reconnect(reason = "manual"): Promise<void> {
+        if (this.manuallyStopped || this.isReconnecting) {
+            return
+        }
+        this.isReconnecting = true
+        this.needsReconnectOnForeground = false
+        this.connectionGeneration++
+        if (this.foregroundRecoveryTimer != null) {
+            window.clearTimeout(this.foregroundRecoveryTimer)
+            this.foregroundRecoveryTimer = null
+        }
+
+        this.debugLog(`Reconnecting stream (${reason})...`)
+        this.eventTarget.dispatchEvent(new CustomEvent("stream-info", {
+            detail: { type: "reconnecting", reason }
+        }) as InfoEvent)
+
+        this.transportOverride = null
+        this.resetVideoReadyState()
+
+        if (this.transport) {
+            const oldTransport = this.transport
+            this.transport = null
+            await oldTransport.close()
+        }
+
+        this.wsSendBuffer.length = 0
+        const oldWs = this.ws
+        if (oldWs && (oldWs.readyState == WebSocket.OPEN || oldWs.readyState == WebSocket.CONNECTING)) {
+            try {
+                oldWs.close()
+                await new Promise<void>((resolve) => {
+                    const timeout = window.setTimeout(() => resolve(), 800)
+                    oldWs.addEventListener("close", () => {
+                        window.clearTimeout(timeout)
+                        resolve()
+                    }, { once: true })
+                })
+            } catch (_e) { }
+        }
+
+        await new Promise((resolve) => window.setTimeout(resolve, FALLBACK_RECONNECT_DELAY_MS))
+        if (this.manuallyStopped) {
+            this.isReconnecting = false
+            return
+        }
+
+        this.ws = this.createControlWebSocket()
+        this.sendInitMessage()
+        this.isReconnecting = false
+    }
+
+    handleForegroundReturn(): void {
+        if (this.manuallyStopped || this.isReconnecting) {
+            return
+        }
+        if (this.foregroundRecoveryTimer != null) {
+            window.clearTimeout(this.foregroundRecoveryTimer)
+            this.foregroundRecoveryTimer = null
+        }
+
+        if (this.videoRenderer && "resumePlayback" in this.videoRenderer && typeof (this.videoRenderer as any).resumePlayback === "function") {
+            (this.videoRenderer as any).resumePlayback(false)
+        }
+
+        const wsClosed = !this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING
+        if (this.needsReconnectOnForeground || wsClosed || !this.transport) {
+            void this.reconnect("foreground-resume")
+            return
+        }
+
+        if (this.transport instanceof WebRTCTransport) {
+            const state = this.transport.getConnectionState()
+            if (state === "failed" || state === "closed") {
+                void this.reconnect(`webrtc-${state}`)
+                return
+            }
+        }
+
+        this.foregroundRecoveryTimer = window.setTimeout(() => {
+            this.foregroundRecoveryTimer = null
+            if (this.manuallyStopped || this.isReconnecting || document.visibilityState !== "visible") {
+                return
+            }
+            if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+                void this.reconnect("foreground-ws-closed")
+                return
+            }
+            if (this.transport instanceof WebRTCTransport) {
+                const state = this.transport.getConnectionState()
+                const iceState = this.transport.getIceConnectionState()
+                if (state === "failed" || state === "closed" || state === "disconnected" || iceState === "failed" || iceState === "disconnected") {
+                    void this.reconnect(`foreground-webrtc-${state ?? iceState}`)
+                    return
+                }
+            }
+            if (this.videoRenderer && "isPlaybackStalled" in this.videoRenderer && typeof (this.videoRenderer as any).isPlaybackStalled === "function" && (this.videoRenderer as any).isPlaybackStalled()) {
+                if ("isTrackEnded" in this.videoRenderer && typeof (this.videoRenderer as any).isTrackEnded === "function" && (this.videoRenderer as any).isTrackEnded()) {
+                    void this.reconnect("foreground-track-ended")
+                    return
+                }
+                if ("resumePlayback" in this.videoRenderer && typeof (this.videoRenderer as any).resumePlayback === "function") {
+                    (this.videoRenderer as any).resumePlayback(true)
+                }
+            }
+        }, 1500)
     }
     private onError(event: Event) {
         this.debugLog(`Web Socket or WebRtcPeer Error`)
@@ -841,6 +1040,11 @@ export class Stream implements Component {
     }
 
     stop(): Promise<boolean> {
+        this.manuallyStopped = true
+        if (this.foregroundRecoveryTimer != null) {
+            window.clearTimeout(this.foregroundRecoveryTimer)
+            this.foregroundRecoveryTimer = null
+        }
         if (!this.sendGeneralMessage("Stop")) {
             return Promise.resolve(false)
         }

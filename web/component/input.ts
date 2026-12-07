@@ -411,6 +411,18 @@ export class SelectComponent extends ElementWithLabel {
         throw "Invalid strategy for select input field"
     }
 
+    setValue(value: string) {
+        if (this.strategy.name == "datalist") {
+            const matched = this.options.find(option => option.value == value)
+            this.strategy.inputElement.value = matched ? matched.name : value
+        } else if (this.strategy.name == "select") {
+            this.strategy.optionRoot.value = value
+        } else if (this.strategy.name == "polyfill") {
+            this.strategy.value = value
+            this.updateStrategyPolyfill()
+        }
+    }
+
     setOptionEnabled(value: string, enabled: boolean) {
         if (this.strategy.name == "datalist" || this.strategy.name == "select") {
             const optionRoot = this.strategy.optionRoot

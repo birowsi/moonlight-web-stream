@@ -29,6 +29,14 @@ export function getStyle(): PageStyle {
     return currentStyle as PageStyle
 }
 
+export function applyUiScale(uiScale: number) {
+    const parsed = Number(uiScale)
+    const clamped = Number.isFinite(parsed) ? Math.min(150, Math.max(100, parsed)) : 100
+    document.documentElement.style.setProperty("--ml-ui-scale", `${clamped / 100}`)
+    document.documentElement.style.fontSize = `${16 * (clamped / 100)}px`
+}
+
 const settings = getLocalStreamSettings(globalDefaultSettings())
 
 setStyle(settings.pageStyle)
+applyUiScale(settings.uiScale)

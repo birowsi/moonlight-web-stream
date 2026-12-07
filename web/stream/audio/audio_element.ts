@@ -17,6 +17,7 @@ export class AudioElementPlayer implements TrackAudioPlayer {
 
     private audioElement = document.createElement("audio")
     private oldTrack: MediaStreamTrack | null = null
+    private userMuted = false
     private stream = new MediaStream()
 
     constructor() {
@@ -51,10 +52,29 @@ export class AudioElementPlayer implements TrackAudioPlayer {
 
         this.stream.addTrack(track)
         this.oldTrack = track
+        track.enabled = !this.userMuted
+    }
+
+    setMuted(muted: boolean): void {
+        this.userMuted = Boolean(muted)
+        this.audioElement.muted = this.userMuted
+        if (this.oldTrack) {
+            this.oldTrack.enabled = !this.userMuted
+        }
+        if (this.userMuted) {
+            this.audioElement.pause()
+        } else {
+            this.audioElement.play().catch(() => { })
+        }
     }
 
     onUserInteraction(): void {
-        this.audioElement.muted = false
+        if (!this.userMuted) {
+            this.audioElement.muted = false
+            if (this.audioElement.paused) {
+                this.audioElement.play().catch(() => { })
+            }
+        }
     }
 
     mount(parent: HTMLElement): void {

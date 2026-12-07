@@ -6,7 +6,7 @@ import { InfoEvent, Stream } from "./stream/index.js"
 import { getModalBackground, Modal, showMessage, showModal } from "./component/modal/index.js";
 import { getSidebarRoot, setSidebar, setSidebarExtended, setSidebarStyle, Sidebar } from "./component/sidebar/index.js";
 import { defaultStreamInputConfig, MouseMode, ScreenKeyboardSetVisibleEvent, StreamInputConfig } from "./stream/input.js";
-import { getLocalStreamSettings, Settings } from "./component/settings_menu.js";
+import { getLocalStreamSettings, setLocalStreamSettings, Settings } from "./component/settings_menu.js";
 import { SelectComponent } from "./component/input.js";
 import { DetailedRole, LogMessageType, StreamCapabilities, StreamKeys, StreamPermissions } from "./api_bindings.js";
 import { KeyboardModeEvent, KeyboardModeWillChangeEvent, ScreenKeyboard, TextEvent } from "./screen_keyboard.js";
@@ -95,13 +95,32 @@ class ViewerApp implements Component {
     private manualFullscreenExitRequested: boolean = false
     private toggleFullscreenWithKeybind: boolean = false
     private hasShownFullscreenEscapeWarning = false
+    private hasShownImmersiveFullscreenHint = false
     private keyboardViewportBaselineHeight: number | null = null
     private streamVideoTopOffsetPx: number = 0
+    private lastForegroundRecoveryAt: number = 0
+    private muteClientAudio: boolean = false
+    private streamZoom: number = 100
+    private streamFillScreen: boolean = false
+    private streamPanXRatio: number = 0
+    private streamPanYRatio: number = 0
+    private streamEffectiveZoom: number = 1
 
     constructor(api: Api, hostId: number, appId: number, bootstrapRole: DetailedRole) {
         this.api = api
 
         const settings = getLocalStreamSettings(bootstrapRole.default_settings)
+        this.muteClientAudio = Boolean(settings.muteClientAudio)
+        try {
+            if ("audioSession" in navigator && (navigator as any).audioSession) {
+                (navigator as any).audioSession.type = this.muteClientAudio ? "ambient" : "auto"
+            }
+        } catch (_e) { }
+        this.streamZoom = Math.min(200, Math.max(100, Number(settings.streamZoom) || 100))
+        this.streamFillScreen = Boolean(settings.streamFillScreen)
+        this.streamPanXRatio = 0
+        this.streamPanYRatio = 0
+        this.streamEffectiveZoom = 1
         Object.assign(this.inputConfig, {
             mouseMode: settings.mouseMode,
             mouseScrollMode: settings.mouseScrollMode,
@@ -138,14 +157,18 @@ class ViewerApp implements Component {
         // Configure stream
         this.previousMouseMode = this.inputConfig.mouseMode
 
-        const browserWidth = Math.max(document.documentElement.clientWidth || 0, window.innerWidth || 0)
-        const browserHeight = Math.max(document.documentElement.clientHeight || 0, window.innerHeight || 0)
+        const dpr = Math.max(1, window.devicePixelRatio || 1)
+        const rawWidth = Math.max(document.documentElement.clientWidth || 0, window.innerWidth || 0)
+        const rawHeight = Math.max(document.documentElement.clientHeight || 0, window.innerHeight || 0)
+        const browserWidth = Math.max(2, Math.round((rawWidth * dpr) / 2) * 2)
+        const browserHeight = Math.max(2, Math.round((rawHeight * dpr) / 2) * 2)
 
         this.autoEnterFullscreenOnStart = settings.enterFullscreenOnStreamStart
         this.toggleFullscreenWithKeybind = settings.toggleFullscreenWithKeybind
 
         this.stream = new Stream(this.api, hostId, appId, settings, [browserWidth, browserHeight], bootstrapRole.permissions)
         this.startStream(hostId, appId, bootstrapRole.permissions, settings, [browserWidth, browserHeight])
+        this.updateStreamTransform()
 
         // Configure input
         this.addListeners(document)
@@ -154,14 +177,33 @@ class ViewerApp implements Component {
         window.addEventListener("blur", () => {
             this.stream.getInput().raiseAllKeys()
         })
+        window.addEventListener("focus", () => {
+            this.onForegroundReturn()
+        })
+        window.addEventListener("pageshow", () => {
+            this.onForegroundReturn()
+        })
+        document.addEventListener("focusout", (event) => {
+            if (!event.relatedTarget) {
+                this.stream.getInput().raiseAllKeys()
+            }
+        })
         document.addEventListener("visibilitychange", () => {
             if (document.visibilityState !== "visible") {
                 this.stream.getInput().raiseAllKeys()
+            } else {
+                this.onForegroundReturn()
             }
         })
 
         document.addEventListener("pointerlockchange", this.onPointerLockChange.bind(this))
         document.addEventListener("fullscreenchange", this.onFullscreenChange.bind(this))
+        document.addEventListener("webkitfullscreenchange", this.onFullscreenChange.bind(this))
+        window.addEventListener("resize", () => this.updateStreamTransform())
+        window.addEventListener("orientationchange", () => window.setTimeout(() => this.updateStreamTransform(), 100))
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener("resize", () => this.updateStreamTransform())
+        }
 
         window.addEventListener("gamepadconnected", this.onGamepadConnect.bind(this))
         window.addEventListener("gamepaddisconnected", this.onGamepadDisconnect.bind(this))
@@ -203,7 +245,7 @@ class ViewerApp implements Component {
         this.stream.addInfoListener(connectionInfoListener)
         void showModal(connectionInfo).then(async () => {
             this.stream.removeInfoListener(connectionInfoListener)
-            if (this.autoEnterFullscreenOnStart && this.pendingAutoFullscreenPrompt && !this.fullscreenPromptShown && !this.isFullscreen()) {
+            if (this.autoEnterFullscreenOnStart && this.pendingAutoFullscreenPrompt && !this.fullscreenPromptShown && !this.isFullscreen() && !this.isStandaloneMode()) {
                 this.fullscreenPromptShown = true
                 this.pendingAutoFullscreenPrompt = false
                 this.armFullscreenOnNextInteraction()
@@ -218,7 +260,7 @@ class ViewerApp implements Component {
 
         this.stream.mount(this.div)
 
-        if (this.autoEnterFullscreenOnStart) {
+        if (this.autoEnterFullscreenOnStart && !this.isStandaloneMode()) {
             this.pendingAutoFullscreenPrompt = true
         }
     }
@@ -232,7 +274,25 @@ class ViewerApp implements Component {
             document.title = `Stream: ${app.title}`
         } else if (data.type == "connectionComplete") {
             this.sidebar.onCapabilitiesChange(data.capabilities)
+            this.updateStreamTransform()
+        } else if (data.type == "videoReady") {
+            this.updateStreamTransform()
+        } else if (data.type == "reconnecting") {
+            showNotification(I.stream.reconnecting, "info")
         }
+    }
+
+    private onForegroundReturn() {
+        if (document.visibilityState === "hidden") {
+            return
+        }
+        const now = performance.now()
+        if (now - this.lastForegroundRecoveryAt < 250) {
+            return
+        }
+        this.lastForegroundRecoveryAt = now
+        this.stream.getInput().raiseAllKeys()
+        this.stream.handleForegroundReturn()
     }
 
     private focusInput() {
@@ -498,70 +558,114 @@ class ViewerApp implements Component {
     }
 
     // Fullscreen
+    isStandaloneMode(): boolean {
+        return window.matchMedia("(display-mode: standalone)").matches || (navigator as any).standalone === true
+    }
+    private getFullscreenElement(): Element | null {
+        return document.fullscreenElement || (document as any).webkitFullscreenElement || null
+    }
+    private isNativeFullscreen(): boolean {
+        return Boolean(this.getFullscreenElement())
+    }
+    private isImmersiveFullscreen(): boolean {
+        return document.documentElement.classList.contains("stream-immersive")
+    }
+    private tryEnterNativeFullscreen(): Promise<boolean> {
+        const targets = [document.documentElement, document.body].filter(Boolean) as Array<HTMLElement>
+        for (const target of targets) {
+            if (typeof target.requestFullscreen === "function") {
+                try {
+                    return Promise.resolve(target.requestFullscreen({ navigationUI: "hide" }))
+                        .then(() => Boolean(this.getFullscreenElement()))
+                        .catch(() => {
+                            try {
+                                return Promise.resolve(target.requestFullscreen())
+                                    .then(() => Boolean(this.getFullscreenElement()))
+                                    .catch(() => false)
+                            } catch (_e) {
+                                return false
+                            }
+                        })
+                } catch (_e) { }
+            }
+            if (typeof (target as any).webkitRequestFullscreen === "function") {
+                try {
+                    (target as any).webkitRequestFullscreen()
+                    return new Promise<boolean>((resolve) => {
+                        window.setTimeout(() => resolve(Boolean(this.getFullscreenElement())), 120)
+                    })
+                } catch (_e) { }
+            }
+        }
+        return Promise.resolve(false)
+    }
     private async promptAutoFullscreen() {
         await showModal(new AutoFullscreenModal(this.requestFullscreen.bind(this)))
     }
     async requestFullscreen(showEscapeWarning: boolean = true) {
-        const body = document.body
-        if (body) {
-            if (!("requestFullscreen" in body && typeof body.requestFullscreen == "function")) {
-                await showMessage(I.stream.fullscreenUnsupported)
-
-                return
-            }
-
-            this.focusInput()
-
-            if (!this.isFullscreen()) {
-                try {
-                    await body.requestFullscreen({
-                        navigationUI: "hide"
-                    })
-                } catch (e) {
-                    console.warn("failed to request fullscreen", e)
+        const nativePromise = !this.isNativeFullscreen() ? this.tryEnterNativeFullscreen() : Promise.resolve(true)
+        this.focusInput()
+        const nativeEntered = await nativePromise
+        if (!nativeEntered) {
+            document.documentElement.classList.add("stream-immersive")
+            window.scrollTo(0, 1)
+            if (!this.hasShownImmersiveFullscreenHint) {
+                this.hasShownImmersiveFullscreenHint = true
+                if (this.isStandaloneMode()) {
+                    showNotification(I.stream.fullscreenStandaloneHint, "info")
+                } else {
+                    showNotification(I.stream.fullscreenImmersiveHint, "info")
                 }
             }
-
+        } else {
+            document.documentElement.classList.remove("stream-immersive")
             try {
-                await requestKeyboardLock();
+                await requestKeyboardLock()
                 if (showEscapeWarning && !this.hasShownFullscreenEscapeWarning) {
                     showNotification(I.stream.fullscreenEscapeHint, "info")
                     this.hasShownFullscreenEscapeWarning = true
                 }
             } catch (e) {
-                console.warn("Keyboard lock failed, skipping notification.", e);
+                console.warn("Keyboard lock failed, skipping notification.", e)
             }
-
-            if (this.getStream()?.getInput().getConfig().mouseMode == "relative") {
-                await this.requestPointerLock()
-            }
-
-            try {
-                if (screen && "orientation" in screen) {
-                    const orientation = screen.orientation
-
-                    if ("lock" in orientation && typeof orientation.lock == "function") {
-                        await orientation.lock("landscape")
-                    }
-                }
-            } catch (e) {
-                console.warn("failed to set orientation to landscape", e)
-            }
-        } else {
-            console.warn("root element not found")
         }
+
+        if (this.getStream()?.getInput().getConfig().mouseMode == "relative") {
+            await this.requestPointerLock()
+        }
+
+        try {
+            if (screen && "orientation" in screen) {
+                const orientation = screen.orientation
+
+                if ("lock" in orientation && typeof orientation.lock == "function") {
+                    await (orientation as any).lock("landscape")
+                }
+            }
+        } catch (e) {
+            console.warn("failed to set orientation to landscape", e)
+        }
+        this.updateStreamTransform()
+        this.sidebar.updateFullscreenButton()
     }
     async exitFullscreen() {
+        document.documentElement.classList.remove("stream-immersive")
         if ("keyboard" in navigator && navigator.keyboard && "unlock" in navigator.keyboard) {
             await navigator.keyboard.unlock()
         }
 
-        if ("exitFullscreen" in document && typeof document.exitFullscreen == "function") {
-            await document.exitFullscreen()
+        if (this.getFullscreenElement()) {
+            if ("exitFullscreen" in document && typeof document.exitFullscreen == "function") {
+                await document.exitFullscreen()
+            } else if ("webkitExitFullscreen" in document && typeof (document as any).webkitExitFullscreen == "function") {
+                (document as any).webkitExitFullscreen()
+            }
         }
+        this.updateStreamTransform()
+        this.sidebar.updateFullscreenButton()
     }
     isFullscreen(): boolean {
-        return "fullscreenElement" in document && !!document.fullscreenElement
+        return this.isNativeFullscreen() || this.isImmersiveFullscreen()
     }
     private async onFullscreenChange() {
         if (this.isFullscreen()) {
@@ -573,12 +677,14 @@ class ViewerApp implements Component {
             const manualExit = this.manualFullscreenExitRequested
             this.manualFullscreenExitRequested = false
 
-            if (this.autoEnterFullscreenOnStart && !manualExit) {
+            if (this.autoEnterFullscreenOnStart && !manualExit && !this.isStandaloneMode()) {
                 this.armFullscreenOnNextInteraction()
             }
         }
 
         this.checkFullyImmersed()
+        this.updateStreamTransform()
+        this.sidebar.updateFullscreenButton()
     }
     markManualFullscreenExitRequested() {
         this.manualFullscreenExitRequested = true
@@ -650,13 +756,140 @@ class ViewerApp implements Component {
     // -- Fully immersed Fullscreen -> Fullscreen API + Pointer Lock
     private checkFullyImmersed() {
         if ("pointerLockElement" in document && document.pointerLockElement &&
-            "fullscreenElement" in document && document.fullscreenElement) {
+            this.getFullscreenElement()) {
             // We're fully immersed -> remove sidebar
             setSidebar(null)
         } else {
             setSidebar(this.sidebar)
         }
     }
+    // -- Stream Display Zoom & Pan
+    getStreamZoom(): number {
+        return this.streamZoom
+    }
+    isStreamFillScreen(): boolean {
+        return this.streamFillScreen
+    }
+    getStreamPan(): { x: number, y: number } {
+        return { x: this.streamPanXRatio, y: this.streamPanYRatio }
+    }
+    getStreamEffectiveZoom(): number {
+        return this.streamEffectiveZoom
+    }
+    setStreamZoom(zoomPercent: number, persist: boolean = true) {
+        const parsed = Number(zoomPercent)
+        this.streamZoom = Number.isFinite(parsed) ? Math.min(200, Math.max(100, Math.round(parsed))) : 100
+        this.updateStreamTransform()
+        if (persist) {
+            this.persistDisplaySettings()
+        }
+    }
+    setStreamFillScreen(fill: boolean, persist: boolean = true) {
+        this.streamFillScreen = Boolean(fill)
+        this.updateStreamTransform()
+        if (persist) {
+            this.persistDisplaySettings()
+        }
+    }
+    setStreamPan(xRatio: number, yRatio: number) {
+        this.streamPanXRatio = Math.min(1, Math.max(-1, Number(xRatio) || 0))
+        this.streamPanYRatio = Math.min(1, Math.max(-1, Number(yRatio) || 0))
+        this.updateStreamTransform()
+    }
+    resetStreamDisplay(persist: boolean = true) {
+        this.streamZoom = 100
+        this.streamFillScreen = false
+        this.streamPanXRatio = 0
+        this.streamPanYRatio = 0
+        this.updateStreamTransform()
+        if (persist) {
+            this.persistDisplaySettings()
+        }
+    }
+    private persistDisplaySettings() {
+        try {
+            const raw = localStorage.getItem("mlSettings")
+            const current = raw ? JSON.parse(raw) : {}
+            current.streamZoom = this.streamZoom
+            current.streamFillScreen = this.streamFillScreen
+            current._displayPersistFixed = true
+            setLocalStreamSettings(current)
+        } catch (_e) { }
+    }
+    isClientAudioMuted(): boolean {
+        return this.muteClientAudio
+    }
+    setClientAudioMuted(muted: boolean) {
+        const nextMuted = Boolean(muted)
+        this.muteClientAudio = nextMuted
+        this.persistClientAudioSetting(nextMuted)
+        const result = this.stream ? this.stream.setClientAudioMuted(nextMuted) : { needsReload: false }
+        if (result.needsReload) {
+            showNotification(I.stream.browserAudioReloadHint, "info")
+        }
+        this.sidebar.updateAudioMuteButton()
+    }
+    private persistClientAudioSetting(muted: boolean) {
+        try {
+            const raw = localStorage.getItem("mlSettings")
+            const current = raw ? JSON.parse(raw) : {}
+            current.muteClientAudio = Boolean(muted)
+            setLocalStreamSettings(current)
+        } catch (_e) { }
+    }
+    private getVideoDimensions(): [number, number] {
+        const renderer = this.stream?.getVideoRenderer()
+        if (renderer && "getEffectiveVideoSize" in renderer && typeof (renderer as any).getEffectiveVideoSize === "function") {
+            const size = (renderer as any).getEffectiveVideoSize()
+            if (size && size[0] > 0 && size[1] > 0) {
+                return size
+            }
+        }
+        const fallback = this.stream?.getStreamerSize()
+        if (fallback && fallback[0] > 0 && fallback[1] > 0) {
+            return fallback
+        }
+        return [16, 9]
+    }
+    updateStreamTransform() {
+        const vv = window.visualViewport
+        const vw = vv ? vv.width : (document.documentElement.clientWidth || window.innerWidth || 0)
+        const vh = vv ? vv.height : (document.documentElement.clientHeight || window.innerHeight || 0)
+        const [videoW, videoH] = this.getVideoDimensions()
+        let coverMultiplier = 1
+        let baseW = vw
+        let baseH = vh
+        if (vw > 0 && vh > 0 && videoW > 0 && videoH > 0) {
+            const containScale = Math.min(vw / videoW, vh / videoH)
+            const coverScale = Math.max(vw / videoW, vh / videoH)
+            baseW = videoW * containScale
+            baseH = videoH * containScale
+            if (this.streamFillScreen && containScale > 0) {
+                coverMultiplier = coverScale / containScale
+            }
+        }
+        const userZoom = Math.min(2, Math.max(1, this.streamZoom / 100))
+        const effectiveZoom = coverMultiplier * userZoom
+        this.streamEffectiveZoom = effectiveZoom
+        const scaledW = baseW * effectiveZoom
+        const scaledH = baseH * effectiveZoom
+        const maxPanX = Math.max(0, (scaledW - vw) / 2)
+        const maxPanY = Math.max(0, (scaledH - vh) / 2)
+        if (maxPanX <= 0.5 && this.streamPanXRatio !== 0) {
+            this.streamPanXRatio = 0
+        }
+        if (maxPanY <= 0.5 && this.streamPanYRatio !== 0) {
+            this.streamPanYRatio = 0
+        }
+        const panPxX = maxPanX > 0.5 ? -this.streamPanXRatio * maxPanX : 0
+        const panPxY = maxPanY > 0.5 ? -this.streamPanYRatio * maxPanY : 0
+        document.documentElement.style.setProperty("--stream-zoom", effectiveZoom.toFixed(4))
+        document.documentElement.style.setProperty("--stream-pan-x", `${panPxX.toFixed(1)}px`)
+        document.documentElement.style.setProperty("--stream-pan-y", `${panPxY.toFixed(1)}px`)
+        this.renderLocalTouchCursor()
+        this.sidebar?.syncZoomControls(maxPanX > 1, maxPanY > 1)
+    }
+
     private renderLocalTouchCursor() {
         const localCursorState = this.stream.getInput().getLocalCursorState()
         if (!localCursorState?.visible) {
@@ -965,6 +1198,23 @@ class ViewerSidebar implements Component, Sidebar {
 
     private mouseMode: SelectComponent
     private touchMode: SelectComponent
+    private zoomPanel: HTMLDivElement
+    private zoomValueLabel: HTMLSpanElement
+    private fitPresetButton: HTMLButtonElement
+    private fillPresetButton: HTMLButtonElement
+    private zoom125Button: HTMLButtonElement
+    private zoom150Button: HTMLButtonElement
+    private zoomSlider: HTMLInputElement
+    private panXRow: HTMLDivElement
+    private panXSlider: HTMLInputElement
+    private panYRow: HTMLDivElement
+    private panYSlider: HTMLInputElement
+    private zoomResetButton: HTMLButtonElement
+    private touchSupported: boolean = true
+    private bottomActionsDiv: HTMLDivElement
+    private audioMuteButton: HTMLButtonElement
+    private touchQuickButton: HTMLButtonElement
+    private reconnectButton: HTMLButtonElement
 
     constructor(app: ViewerApp) {
         this.app = app
@@ -1023,7 +1273,7 @@ class ViewerSidebar implements Component, Sidebar {
 
 
         // Fullscreen
-        this.fullscreenButton.innerText = I.stream.fullscreen
+        this.updateFullscreenButton()
         this.fullscreenButton.addEventListener("click", async () => {
             if (this.app.isFullscreen()) {
                 this.app.markManualFullscreenExitRequested()
@@ -1055,7 +1305,7 @@ class ViewerSidebar implements Component, Sidebar {
                 }
             }
 
-            if (window.matchMedia('(display-mode: standalone)').matches) {
+            if (this.app.isStandaloneMode()) {
                 history.back()
             } else {
                 window.close()
@@ -1063,6 +1313,111 @@ class ViewerSidebar implements Component, Sidebar {
 
         })
         this.buttonDiv.appendChild(this.exitStreamButton)
+
+        // Display Zoom & Fill Panel
+        this.zoomPanel = document.createElement("div")
+        this.zoomPanel.classList.add("sidebar-zoom-panel")
+        const zoomHeader = document.createElement("div")
+        zoomHeader.classList.add("sidebar-zoom-header")
+        const zoomTitle = document.createElement("span")
+        zoomTitle.innerText = I.stream.streamZoom
+        this.zoomValueLabel = document.createElement("span")
+        zoomHeader.appendChild(zoomTitle)
+        zoomHeader.appendChild(this.zoomValueLabel)
+        this.zoomPanel.appendChild(zoomHeader)
+
+        const presetsRow = document.createElement("div")
+        presetsRow.classList.add("sidebar-zoom-presets")
+        this.fitPresetButton = document.createElement("button")
+        this.fitPresetButton.classList.add("sidebar-zoom-button")
+        this.fitPresetButton.innerText = I.stream.streamFitScreen
+        this.fitPresetButton.addEventListener("click", () => {
+            this.app.resetStreamDisplay()
+        })
+        this.fillPresetButton = document.createElement("button")
+        this.fillPresetButton.classList.add("sidebar-zoom-button")
+        this.fillPresetButton.innerText = I.stream.streamFillScreen
+        this.fillPresetButton.addEventListener("click", () => {
+            this.app.setStreamFillScreen(!this.app.isStreamFillScreen())
+        })
+        this.zoom125Button = document.createElement("button")
+        this.zoom125Button.classList.add("sidebar-zoom-button")
+        this.zoom125Button.innerText = "125%"
+        this.zoom125Button.addEventListener("click", () => {
+            this.app.setStreamZoom(125)
+        })
+        this.zoom150Button = document.createElement("button")
+        this.zoom150Button.classList.add("sidebar-zoom-button")
+        this.zoom150Button.innerText = "150%"
+        this.zoom150Button.addEventListener("click", () => {
+            this.app.setStreamZoom(150)
+        })
+        presetsRow.appendChild(this.fitPresetButton)
+        presetsRow.appendChild(this.fillPresetButton)
+        presetsRow.appendChild(this.zoom125Button)
+        presetsRow.appendChild(this.zoom150Button)
+        this.zoomPanel.appendChild(presetsRow)
+
+        const zoomSliderRow = document.createElement("div")
+        zoomSliderRow.classList.add("sidebar-zoom-slider-row")
+        const zoomLabel = document.createElement("label")
+        zoomLabel.innerText = "%"
+        this.zoomSlider = document.createElement("input")
+        this.zoomSlider.type = "range"
+        this.zoomSlider.min = "100"
+        this.zoomSlider.max = "200"
+        this.zoomSlider.step = "5"
+        this.zoomSlider.addEventListener("input", () => {
+            this.app.setStreamZoom(Number(this.zoomSlider.value), false)
+        })
+        this.zoomSlider.addEventListener("change", () => {
+            this.app.setStreamZoom(Number(this.zoomSlider.value), true)
+        })
+        zoomSliderRow.appendChild(zoomLabel)
+        zoomSliderRow.appendChild(this.zoomSlider)
+        this.zoomPanel.appendChild(zoomSliderRow)
+
+        this.panXRow = document.createElement("div")
+        this.panXRow.classList.add("sidebar-zoom-slider-row")
+        const panXLabel = document.createElement("label")
+        panXLabel.innerText = I.stream.streamPanX
+        this.panXSlider = document.createElement("input")
+        this.panXSlider.type = "range"
+        this.panXSlider.min = "-100"
+        this.panXSlider.max = "100"
+        this.panXSlider.step = "2"
+        this.panXSlider.addEventListener("input", () => {
+            this.app.setStreamPan(Number(this.panXSlider.value) / 100, this.app.getStreamPan().y)
+        })
+        this.panXRow.appendChild(panXLabel)
+        this.panXRow.appendChild(this.panXSlider)
+        this.zoomPanel.appendChild(this.panXRow)
+
+        this.panYRow = document.createElement("div")
+        this.panYRow.classList.add("sidebar-zoom-slider-row")
+        const panYLabel = document.createElement("label")
+        panYLabel.innerText = I.stream.streamPanY
+        this.panYSlider = document.createElement("input")
+        this.panYSlider.type = "range"
+        this.panYSlider.min = "-100"
+        this.panYSlider.max = "100"
+        this.panYSlider.step = "2"
+        this.panYSlider.addEventListener("input", () => {
+            this.app.setStreamPan(this.app.getStreamPan().x, Number(this.panYSlider.value) / 100)
+        })
+        this.panYRow.appendChild(panYLabel)
+        this.panYRow.appendChild(this.panYSlider)
+        this.zoomPanel.appendChild(this.panYRow)
+
+        this.zoomResetButton = document.createElement("button")
+        this.zoomResetButton.classList.add("sidebar-zoom-button")
+        this.zoomResetButton.innerText = I.stream.streamZoomReset
+        this.zoomResetButton.addEventListener("click", () => {
+            this.app.resetStreamDisplay()
+        })
+        this.zoomPanel.appendChild(this.zoomResetButton)
+        this.div.appendChild(this.zoomPanel)
+        this.syncZoomControls(false, false)
 
         // Select Mouse Mode
         this.mouseMode = new SelectComponent("mouseMode", [
@@ -1089,10 +1444,65 @@ class ViewerSidebar implements Component, Sidebar {
         })
         this.touchMode.addChangeListener(this.onTouchModeChange.bind(this))
         this.touchMode.mount(this.div)
+
+        // Bottom quick toggles
+        this.bottomActionsDiv = document.createElement("div")
+        this.bottomActionsDiv.classList.add("sidebar-bottom-actions")
+
+        this.audioMuteButton = document.createElement("button")
+        this.audioMuteButton.classList.add("sidebar-quick-toggle")
+        this.audioMuteButton.addEventListener("click", () => {
+            this.app.setClientAudioMuted(!this.app.isClientAudioMuted())
+        })
+        this.bottomActionsDiv.appendChild(this.audioMuteButton)
+
+        this.touchQuickButton = document.createElement("button")
+        this.touchQuickButton.classList.add("sidebar-quick-toggle")
+        this.touchQuickButton.addEventListener("click", () => {
+            this.toggleQuickTouchMode()
+        })
+        this.bottomActionsDiv.appendChild(this.touchQuickButton)
+
+        this.reconnectButton = document.createElement("button")
+        this.reconnectButton.classList.add("sidebar-quick-toggle")
+        this.reconnectButton.innerText = I.stream.reconnect
+        this.reconnectButton.addEventListener("click", () => {
+            setSidebarExtended(false)
+            void this.app.getStream()?.reconnect("manual")
+        })
+        this.bottomActionsDiv.appendChild(this.reconnectButton)
+
+        this.div.appendChild(this.bottomActionsDiv)
+        this.updateAudioMuteButton()
+        this.updateTouchQuickButton()
     }
 
     onCapabilitiesChange(capabilities: StreamCapabilities) {
+        this.touchSupported = Boolean(capabilities.touch)
         this.touchMode.setOptionEnabled("touch", capabilities.touch)
+        this.updateTouchQuickButton()
+    }
+
+    updateFullscreenButton() {
+        this.fullscreenButton.innerText = this.app.isFullscreen() ? I.stream.fullscreenExit : I.stream.fullscreen
+    }
+
+    syncZoomControls(canPanX: boolean, canPanY: boolean) {
+        const zoom = this.app.getStreamZoom()
+        const fill = this.app.isStreamFillScreen()
+        const effectivePercent = Math.round(this.app.getStreamEffectiveZoom() * 100)
+        const pan = this.app.getStreamPan()
+        this.zoomSlider.value = `${zoom}`
+        this.zoomValueLabel.innerText = fill && effectivePercent !== zoom ? `${effectivePercent}% (${zoom}%)` : `${zoom}%`
+        this.fitPresetButton.classList.toggle("active", !fill && zoom === 100)
+        this.fillPresetButton.classList.toggle("active", fill)
+        this.zoom125Button.classList.toggle("active", zoom === 125)
+        this.zoom150Button.classList.toggle("active", zoom === 150)
+        this.panXRow.style.display = canPanX ? "flex" : "none"
+        this.panYRow.style.display = canPanY ? "flex" : "none"
+        this.panXSlider.value = `${Math.round(pan.x * 100)}`
+        this.panYSlider.value = `${Math.round(pan.y * 100)}`
+        this.zoomResetButton.style.display = (fill || zoom !== 100 || Math.abs(pan.x) > 0.01 || Math.abs(pan.y) > 0.01) ? "block" : "none"
     }
 
     getScreenKeyboard(): ScreenKeyboard {
@@ -1130,6 +1540,46 @@ class ViewerSidebar implements Component, Sidebar {
         const config = this.app.getInputConfig()
         config.touchMode = this.touchMode.getValue() as any
         this.app.setInputConfig(config)
+        this.updateTouchQuickButton()
+    }
+
+    private toggleQuickTouchMode() {
+        const config = this.app.getInputConfig()
+        let nextMode: "touch" | "pointAndDrag"
+        if (config.touchMode === "touch") {
+            nextMode = "pointAndDrag"
+        } else if (!this.touchSupported) {
+            showNotification(I.stream.touchUnsupported, "info")
+            nextMode = "pointAndDrag"
+        } else {
+            nextMode = "touch"
+        }
+        config.touchMode = nextMode
+        this.touchMode.setValue(nextMode)
+        this.app.setInputConfig(config)
+        this.updateTouchQuickButton()
+    }
+
+    updateTouchQuickButton() {
+        const mode = this.app.getInputConfig().touchMode
+        let modeLabel: string
+        if (mode === "touch") {
+            modeLabel = I.stream.touch
+        } else if (mode === "pointAndDrag") {
+            modeLabel = I.stream.pointAndDrag
+        } else if (mode === "mouseRelative") {
+            modeLabel = I.stream.relative
+        } else {
+            modeLabel = I.stream.localCursor
+        }
+        this.touchQuickButton.innerText = I.stream.touchQuickToggle(modeLabel)
+        this.touchQuickButton.classList.toggle("active", mode === "touch")
+    }
+
+    updateAudioMuteButton() {
+        const muted = this.app.isClientAudioMuted()
+        this.audioMuteButton.innerText = muted ? I.stream.browserAudioMuted : I.stream.browserAudioOn
+        this.audioMuteButton.classList.toggle("active", muted)
     }
 
     extended(): void {

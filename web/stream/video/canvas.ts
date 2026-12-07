@@ -161,6 +161,10 @@ export class BaseCanvasVideoRenderer implements CanvasRenderer {
         parent.removeChild(this.div)
     }
 
+    getEffectiveVideoSize(): [number, number] | null {
+        return this.videoSize
+    }
+
     getStreamRect(): DOMRect {
         if (!this.videoSize || !this.canvas) {
             return new DOMRect()

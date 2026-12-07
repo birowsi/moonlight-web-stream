@@ -21,6 +21,7 @@ export type Settings = {
     canvasRenderer: boolean
     canvasVsync: boolean
     playAudioLocal: boolean
+    muteClientAudio: boolean
     audioSampleQueueSize: number
     mouseScrollMode: MouseScrollMode
     mouseMode: MouseMode
@@ -34,6 +35,9 @@ export type Settings = {
     pageStyle: PageStyle
     hdr: boolean
     useSelectElementPolyfill: boolean
+    streamZoom: number
+    streamFillScreen: boolean
+    uiScale: number
 }
 
 export type StreamCodec = "h264" | "auto" | "h265" | "av1"
@@ -87,6 +91,22 @@ export function getLocalStreamSettings(defaultSettings: Settings) {
         const json = localStorage.getItem("mlSettings")
         if (json) {
             const loaded = JSON.parse(json)
+            if (loaded && typeof loaded === "object" && !loaded._displayPersistFixed) {
+                const isClobbered = loaded.streamZoom != null &&
+                    loaded.touchMode === "mouseRelative" &&
+                    loaded.dataTransport === "auto" &&
+                    loaded.videoSizeCustom &&
+                    loaded.videoSizeCustom.width === 1920 &&
+                    loaded.videoSizeCustom.height === 1080
+                if (isClobbered) {
+                    delete loaded.touchMode
+                    delete loaded.videoSize
+                    delete loaded.videoSizeCustom
+                    delete loaded.dataTransport
+                }
+                loaded._displayPersistFixed = true
+                localStorage.setItem("mlSettings", JSON.stringify(loaded))
+            }
 
             // Finally override with user settings
             settings = deepMerge(settings, loaded)
@@ -137,6 +157,21 @@ function makeSettingsValid(permissions: StreamPermissions, settings: Settings) {
     if (!Number.isFinite(settings.localCursorSensitivity) || settings.localCursorSensitivity <= 0) {
         settings.localCursorSensitivity = globalDefaultSettings().localCursorSensitivity
     }
+    if (!Number.isFinite(settings.streamZoom) || settings.streamZoom < 100 || settings.streamZoom > 200) {
+        settings.streamZoom = globalDefaultSettings().streamZoom
+    }
+    if (typeof settings.streamFillScreen !== "boolean") {
+        settings.streamFillScreen = globalDefaultSettings().streamFillScreen
+    }
+    if (typeof settings.playAudioLocal !== "boolean") {
+        settings.playAudioLocal = globalDefaultSettings().playAudioLocal
+    }
+    if (typeof settings.muteClientAudio !== "boolean") {
+        settings.muteClientAudio = globalDefaultSettings().muteClientAudio
+    }
+    if (!Number.isFinite(settings.uiScale) || settings.uiScale < 100 || settings.uiScale > 150) {
+        settings.uiScale = globalDefaultSettings().uiScale
+    }
 }
 
 export class StreamSettingsComponent implements Component {
@@ -160,11 +195,14 @@ export class StreamSettingsComponent implements Component {
     private videoSize: SelectComponent
     private videoSizeWidth: InputComponent
     private videoSizeHeight: InputComponent
+    private streamZoom: InputComponent
+    private streamFillScreen: InputComponent
 
     private videoSampleQueueSize: InputComponent
 
     private audioHeader: HTMLHeadingElement = document.createElement("h3")
     private playAudioLocal: InputComponent
+    private muteClientAudio: InputComponent
     private audioSampleQueueSize: InputComponent
 
     private mouseHeader: HTMLHeadingElement = document.createElement("h3")
@@ -185,6 +223,7 @@ export class StreamSettingsComponent implements Component {
     private toggleFullscreenWithKeybind: InputComponent
 
     private pageStyle: SelectComponent
+    private uiScale: InputComponent
 
     private useSelectElementPolyfill: InputComponent
 
@@ -279,6 +318,25 @@ export class StreamSettingsComponent implements Component {
         this.videoSizeHeight.addChangeListener(this.onSettingsChange.bind(this))
         this.videoSizeHeight.mount(this.divElement)
 
+        // Stream Zoom & Fill Screen
+        this.streamZoom = new InputComponent("streamZoom", "number", i.streamZoom, {
+            defaultValue: defaultSettings_.streamZoom.toString(),
+            value: settings?.streamZoom != null ? settings.streamZoom.toString() : defaultSettings_.streamZoom.toString(),
+            step: "5",
+            numberSlider: {
+                range_min: 100,
+                range_max: 200,
+            }
+        })
+        this.streamZoom.addChangeListener(this.onSettingsChange.bind(this))
+        this.streamZoom.mount(this.divElement)
+
+        this.streamFillScreen = new InputComponent("streamFillScreen", "checkbox", i.streamFillScreen, {
+            checked: settings?.streamFillScreen != null ? settings.streamFillScreen : defaultSettings_.streamFillScreen
+        })
+        this.streamFillScreen.addChangeListener(this.onSettingsChange.bind(this))
+        this.streamFillScreen.mount(this.divElement)
+
         // Video Sample Queue Size
         this.videoSampleQueueSize = new InputComponent("videoFrameQueueSize", "number", i.videoFrameQueueSize, {
             defaultValue: defaultSettings_.videoFrameQueueSize.toString(),
@@ -357,6 +415,12 @@ export class StreamSettingsComponent implements Component {
         })
         this.playAudioLocal.addChangeListener(this.onSettingsChange.bind(this))
         this.playAudioLocal.mount(this.divElement)
+
+        this.muteClientAudio = new InputComponent("muteClientAudio", "checkbox", i.muteClientAudio, {
+            checked: settings?.muteClientAudio
+        })
+        this.muteClientAudio.addChangeListener(this.onSettingsChange.bind(this))
+        this.muteClientAudio.mount(this.divElement)
 
         // Audio Sample Queue Size
         this.audioSampleQueueSize = new InputComponent("audioSampleQueueSize", "number", i.audioSampleQueueSize, {
@@ -521,6 +585,19 @@ export class StreamSettingsComponent implements Component {
         this.pageStyle.addChangeListener(this.onSettingsChange.bind(this))
         this.pageStyle.mount(this.divElement)
 
+        // UI Scale
+        this.uiScale = new InputComponent("uiScale", "number", i.uiScale, {
+            defaultValue: defaultSettings_.uiScale.toString(),
+            value: settings?.uiScale != null ? settings.uiScale.toString() : defaultSettings_.uiScale.toString(),
+            step: "5",
+            numberSlider: {
+                range_min: 100,
+                range_max: 150,
+            }
+        })
+        this.uiScale.addChangeListener(this.onSettingsChange.bind(this))
+        this.uiScale.mount(this.divElement)
+
         // Custom Select Element
         this.useSelectElementPolyfill = new InputComponent("useSelectElementPolyfill", "checkbox", i.useCustomDropdown, {
             checked: settings?.useSelectElementPolyfill ?? defaultSettings_.useSelectElementPolyfill
@@ -561,6 +638,8 @@ export class StreamSettingsComponent implements Component {
             width: parseInt(this.videoSizeWidth.getValue()),
             height: parseInt(this.videoSizeHeight.getValue())
         }
+        settings.streamZoom = parseInt(this.streamZoom.getValue())
+        settings.streamFillScreen = this.streamFillScreen.isChecked()
         settings.videoFrameQueueSize = parseInt(this.videoSampleQueueSize.getValue())
         settings.videoCodec = this.videoCodec.getValue() as any
         settings.forceVideoElementRenderer = this.forceVideoElementRenderer.isChecked()
@@ -568,6 +647,7 @@ export class StreamSettingsComponent implements Component {
         settings.canvasVsync = this.canvasVsync.isChecked()
 
         settings.playAudioLocal = this.playAudioLocal.isChecked()
+        settings.muteClientAudio = this.muteClientAudio.isChecked()
         settings.audioSampleQueueSize = parseInt(this.audioSampleQueueSize.getValue())
 
         settings.mouseScrollMode = this.mouseScrollMode.getValue() as any
@@ -590,6 +670,7 @@ export class StreamSettingsComponent implements Component {
         settings.toggleFullscreenWithKeybind = this.toggleFullscreenWithKeybind.isChecked()
 
         settings.pageStyle = this.pageStyle.getValue() as any
+        settings.uiScale = parseInt(this.uiScale.getValue())
 
         settings.hdr = this.hdr.isChecked()
 

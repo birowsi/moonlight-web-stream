@@ -10,9 +10,11 @@ export class WebRTCTransport implements Transport {
     private logger: Logger | null
 
     private peer: RTCPeerConnection | null = null
+    private muteAudio: boolean
 
-    constructor(logger?: Logger) {
+    constructor(logger?: Logger, options?: { muteAudio?: boolean }) {
         this.logger = logger ?? null
+        this.muteAudio = Boolean(options?.muteAudio)
     }
 
     async initPeer(configuration?: RTCConfiguration) {
@@ -94,6 +96,17 @@ export class WebRTCTransport implements Transport {
             await this.peer.setRemoteDescription(remoteDescription)
 
             if (remoteDescription.type == "offer") {
+                if (this.muteAudio) {
+                    for (const transceiver of this.peer.getTransceivers()) {
+                        if (transceiver.receiver?.track?.kind === "audio") {
+                            try {
+                                transceiver.direction = "inactive"
+                            } catch (err) {
+                                this.logger?.debug(`Failed to set audio transceiver inactive: ${err}`)
+                            }
+                        }
+                    }
+                }
                 await this.peer.setLocalDescription()
                 const localDescription = this.peer.localDescription
                 if (!localDescription) {
@@ -281,8 +294,14 @@ export class WebRTCTransport implements Transport {
             }
             this.videoTrackHolder.ontrack()
         } else if (track.kind == "audio") {
+            if (this.muteAudio) {
+                track.enabled = false
+            }
             this.audioTrackHolder.track = track
             if (!this.audioTrackHolder.ontrack) {
+                if (this.muteAudio) {
+                    return
+                }
                 throw "No audio track listener registered!"
             }
             this.audioTrackHolder.ontrack()
@@ -374,8 +393,18 @@ export class WebRTCTransport implements Transport {
     onclose: ((shutdown: TransportShutdown) => void) | null = null
     async close(): Promise<void> {
         this.logger?.debug("Closing WebRTC Peer")
+        this.onconnect = null
+        this.onclose = null
 
         this.peer?.close()
+    }
+
+    getConnectionState(): RTCPeerConnectionState | undefined {
+        return this.peer?.connectionState
+    }
+
+    getIceConnectionState(): RTCIceConnectionState | undefined {
+        return this.peer?.iceConnectionState
     }
 
     async getStats(): Promise<Record<string, StatValue>> {

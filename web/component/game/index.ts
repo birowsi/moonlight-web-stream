@@ -140,7 +140,7 @@ export class Game implements Component {
             appId: this.getAppId(),
         } as any)
 
-        if (window.matchMedia('(display-mode: standalone)').matches) {
+        if (window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true) {
             // If we're in a pwa: open in the current tab
             // If we don't do this we might get a url bar at the top
             window.location.href = buildUrl(`/stream.html?${query}`)

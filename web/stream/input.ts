@@ -1,4 +1,4 @@
-import { StreamCapabilities, StreamControllerCapabilities, StreamMouseButton, TransportChannelId } from "../api_bindings.js"
+import { StreamCapabilities, StreamControllerCapabilities, StreamKeys, StreamMouseButton, TransportChannelId } from "../api_bindings.js"
 import { showNotification } from "../component/notification.js"
 import { ByteBuffer, I16_MAX, U16_MAX, U8_MAX } from "./buffer.js"
 import { ControllerConfig, emptyGamepadState, extractGamepadState, GamepadState, SUPPORTED_BUTTONS } from "./gamepad.js"
@@ -169,6 +169,10 @@ export class StreamInput {
 
     // -- Keyboard
     private pressedKeys: Set<number> = new Set()
+    private metaComboKeys: Set<number> = new Set()
+    private lastAppleCapsLockEventTime = 0
+    private lastAppleCapsLockModifierState: boolean | null = null
+    private touchContactIds: Map<number, number> = new Map()
 
     onKeyDown(event: KeyboardEvent) {
         this.sendKeyEvent(true, event)
@@ -197,9 +201,107 @@ export class StreamInput {
         }
     }
 
+    private isApplePlatform(): boolean {
+        const platform = navigator.platform || ""
+        const ua = navigator.userAgent || ""
+        return /Mac|iPhone|iPad|iPod/i.test(platform) || /Macintosh|iPad|iPhone|iPod/i.test(ua)
+    }
+
+    private sendCapsLockTap(modifiers: number) {
+        this.sendKey(true, StreamKeys.VK_CAPITAL, modifiers)
+        this.sendKey(false, StreamKeys.VK_CAPITAL, modifiers)
+    }
+
+    private isMetaKey(key: number | null): boolean {
+        return key === StreamKeys.VK_LWIN || key === StreamKeys.VK_RWIN
+    }
+
+    private isModifierKey(key: number): boolean {
+        return this.isMetaKey(key) ||
+            key === StreamKeys.VK_LCONTROL ||
+            key === StreamKeys.VK_RCONTROL ||
+            key === StreamKeys.VK_LMENU ||
+            key === StreamKeys.VK_RMENU ||
+            key === StreamKeys.VK_LSHIFT ||
+            key === StreamKeys.VK_RSHIFT
+    }
+
+    private releaseKeyIfPressed(key: number) {
+        this.metaComboKeys.delete(key)
+        if (!this.pressedKeys.has(key)) {
+            return
+        }
+        this.pressedKeys.delete(key)
+        this.sendKey(false, key, 0)
+    }
+
+    private releaseMetaComboKeys() {
+        if (this.metaComboKeys.size === 0) {
+            return
+        }
+        for (const comboKey of Array.from(this.metaComboKeys)) {
+            this.releaseKeyIfPressed(comboKey)
+        }
+        this.metaComboKeys.clear()
+    }
+
+    private reconcileModifiers(
+        event: { metaKey?: boolean, ctrlKey?: boolean, altKey?: boolean, shiftKey?: boolean },
+        currentKey: number | null = null,
+        isDown = false
+    ) {
+        if (!event || typeof event.metaKey !== "boolean") {
+            return
+        }
+        if (!event.metaKey && !(isDown && this.isMetaKey(currentKey))) {
+            this.releaseKeyIfPressed(StreamKeys.VK_LWIN)
+            this.releaseKeyIfPressed(StreamKeys.VK_RWIN)
+            this.releaseMetaComboKeys()
+        }
+        if (!event.ctrlKey && !(isDown && (currentKey === StreamKeys.VK_LCONTROL || currentKey === StreamKeys.VK_RCONTROL))) {
+            this.releaseKeyIfPressed(StreamKeys.VK_LCONTROL)
+            this.releaseKeyIfPressed(StreamKeys.VK_RCONTROL)
+        }
+        if (!event.altKey && !(isDown && (currentKey === StreamKeys.VK_LMENU || currentKey === StreamKeys.VK_RMENU))) {
+            this.releaseKeyIfPressed(StreamKeys.VK_LMENU)
+            this.releaseKeyIfPressed(StreamKeys.VK_RMENU)
+        }
+        if (!event.shiftKey && !(isDown && (currentKey === StreamKeys.VK_LSHIFT || currentKey === StreamKeys.VK_RSHIFT))) {
+            this.releaseKeyIfPressed(StreamKeys.VK_LSHIFT)
+            this.releaseKeyIfPressed(StreamKeys.VK_RSHIFT)
+        }
+    }
+
     private sendKeyEvent(isDown: boolean, event: KeyboardEvent) {
         const key = convertToKey(event)
         if (key == null) {
+            return
+        }
+        this.reconcileModifiers(event, key, isDown)
+
+        const modifiers = convertToModifiers(event)
+
+        if (key == StreamKeys.VK_CAPITAL && this.isApplePlatform()) {
+            this.pressedKeys.delete(key)
+            const capsModifierState = typeof event.getModifierState == "function"
+                ? event.getModifierState("CapsLock")
+                : null
+            const now = performance.now()
+            if (isDown) {
+                if (event.repeat) {
+                    return
+                }
+                this.lastAppleCapsLockEventTime = now
+                this.lastAppleCapsLockModifierState = capsModifierState
+                this.sendCapsLockTap(modifiers)
+                return
+            }
+            const isPairedSingleTapKeyUp = (now - this.lastAppleCapsLockEventTime) < 120 &&
+                capsModifierState === this.lastAppleCapsLockModifierState
+            this.lastAppleCapsLockEventTime = 0
+            if (!isPairedSingleTapKeyUp) {
+                this.sendCapsLockTap(modifiers)
+            }
             return
         }
 
@@ -209,15 +311,20 @@ export class StreamInput {
             }
 
             this.pressedKeys.add(key)
+            if (!this.isModifierKey(key) && (event.metaKey || this.pressedKeys.has(StreamKeys.VK_LWIN) || this.pressedKeys.has(StreamKeys.VK_RWIN))) {
+                this.metaComboKeys.add(key)
+            }
         } else {
+            this.metaComboKeys.delete(key)
             if (!this.pressedKeys.has(key)) {
+                if (this.isMetaKey(key)) {
+                    this.releaseMetaComboKeys()
+                }
                 return
             }
 
             this.pressedKeys.delete(key)
         }
-
-        const modifiers = convertToModifiers(event)
 
         if ("debug" in console) {
             console.debug(
@@ -228,6 +335,9 @@ export class StreamInput {
             )
         }
         this.sendKey(isDown, key, modifiers)
+        if (!isDown && this.isMetaKey(key) && !this.pressedKeys.has(StreamKeys.VK_LWIN) && !this.pressedKeys.has(StreamKeys.VK_RWIN)) {
+            this.releaseMetaComboKeys()
+        }
     }
 
     raiseAllKeys() {
@@ -235,6 +345,7 @@ export class StreamInput {
             this.sendKey(false, key, 0)
         }
         this.pressedKeys.clear()
+        this.metaComboKeys.clear()
     }
 
     // Note: key = StreamKeys.VK_, modifiers = StreamKeyModifiers.
@@ -262,6 +373,7 @@ export class StreamInput {
 
     // -- Mouse
     onMouseDown(event: MouseEvent, rect: DOMRect) {
+        this.reconcileModifiers(event)
         const button = convertToButton(event)
         if (button == null) {
             return
@@ -278,6 +390,7 @@ export class StreamInput {
         }
     }
     onMouseUp(event: MouseEvent) {
+        this.reconcileModifiers(event)
         const button = convertToButton(event)
         if (button == null) {
             return
@@ -290,6 +403,7 @@ export class StreamInput {
         }
     }
     onMouseMove(event: MouseEvent, rect: DOMRect) {
+        this.reconcileModifiers(event)
         if (this.config.mouseMode == "relative") {
             this.sendMouseMoveClientCoordinates(event.movementX, event.movementY, rect)
         } else if (this.config.mouseMode == "follow") {
@@ -305,6 +419,7 @@ export class StreamInput {
         }
     }
     onMouseWheel(event: WheelEvent) {
+        this.reconcileModifiers(event)
         this.sendAccumulatedScroll(event.deltaX, -event.deltaY)
     }
 
@@ -564,6 +679,7 @@ export class StreamInput {
     }
 
     onTouchStart(event: TouchEvent, rect: DOMRect) {
+        this.reconcileModifiers(event)
         if (this.touchTracker.size == 0) {
             this.touchGestureSuppressClick = false
         }
@@ -639,6 +755,7 @@ export class StreamInput {
     }
 
     onTouchMove(event: TouchEvent, rect: DOMRect) {
+        this.reconcileModifiers(event)
         if (this.config.touchMode == "touch") {
             for (const touch of event.changedTouches) {
                 this.sendTouch(1, touch, rect)
@@ -784,6 +901,7 @@ export class StreamInput {
     }
 
     onTouchEnd(event: TouchEvent, rect: DOMRect) {
+        this.reconcileModifiers(event)
         if (this.config.touchMode == "touch") {
             for (const touch of event.changedTouches) {
                 this.sendTouch(2, touch, rect)
@@ -921,6 +1039,7 @@ export class StreamInput {
     }
 
     onTouchCancel(event: TouchEvent, rect: DOMRect) {
+        this.reconcileModifiers(event)
         if (this.config.touchMode == "touch") {
             for (const touch of event.changedTouches) {
                 this.sendTouch(2, touch, rect)
@@ -953,11 +1072,23 @@ export class StreamInput {
         return [x, y]
     }
     private sendTouch(type: number, touch: Touch, rect: DOMRect) {
+        // Browser touch identifiers may have their sign bit set. Sunshine's
+        // virtual HID requires non-negative contact IDs, so allocate small IDs.
+        let contactId = this.touchContactIds.get(touch.identifier)
+        if (contactId === undefined) {
+            if (type !== 0) return
+            const used = new Set(this.touchContactIds.values())
+            contactId = 0
+            while (used.has(contactId)) contactId++
+            this.touchContactIds.set(touch.identifier, contactId)
+        }
+        if (type === 2) this.touchContactIds.delete(touch.identifier)
+
         this.buffer.reset()
 
         this.buffer.putU8(type)
 
-        this.buffer.putU32(touch.identifier)
+        this.buffer.putU32(contactId)
 
         const position = this.calcNormalizedPosition(touch.clientX, touch.clientY, rect)
         if (!position) {
