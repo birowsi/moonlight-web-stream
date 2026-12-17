@@ -67,6 +67,29 @@ struct Session {
     user_id: u32,
 }
 
+impl Session {
+    fn is_expired_at(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.created_at) >= self.expiration
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_expires_at_its_deadline() {
+        let created_at = Instant::now();
+        let session = Session {
+            created_at,
+            expiration: Duration::from_secs(30),
+            user_id: 1,
+        };
+        assert!(!session.is_expired_at(created_at + Duration::from_secs(29)));
+        assert!(session.is_expired_at(created_at + Duration::from_secs(30)));
+    }
+}
+
 impl JsonStorage {
     pub async fn load(
         file: PathBuf,
@@ -94,11 +117,7 @@ impl JsonStorage {
                 let mut sessions = this.sessions.write().await;
 
                 let now = Instant::now();
-                sessions.retain(|_, session| {
-                    let current_session_length = now - session.created_at;
-
-                    current_session_length < session.expiration
-                });
+                sessions.retain(|_, session| !session.is_expired_at(now));
             }
         });
 
@@ -673,6 +692,7 @@ impl Storage for JsonStorage {
 
         sessions
             .get(&session)
+            .filter(|session| !session.is_expired_at(Instant::now()))
             .map(|session| (UserId(session.user_id), None))
             .ok_or(AppError::SessionTokenNotFound)
     }

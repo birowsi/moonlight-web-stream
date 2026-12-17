@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::anyhow;
-use log::{debug, warn};
+use log::warn;
 use tokio::{
     runtime::Handle,
     sync::{Mutex, Notify},
@@ -111,6 +111,7 @@ where
         };
 
         let track = Arc::new(track);
+        let track_sender = peer.add_track(track.track()).await?;
 
         let new_samples_notify = self.new_samples_notify.clone();
         let queue = Arc::downgrade(&self.queue);
@@ -120,8 +121,6 @@ where
                 sample_sender(track, &new_samples_notify, queue).await;
             }
         });
-
-        let track_sender = peer.add_track(track.track()).await?;
 
         // Read incoming RTCP packets
         // Before these packets are returned they are processed by interceptors. For things
@@ -154,7 +153,7 @@ where
             true
         };
 
-        self.new_samples_notify.notify_waiters();
+        self.new_samples_notify.notify_one();
 
         result
     }
@@ -171,6 +170,14 @@ where
     }
 }
 
+impl<Track: TrackLike> Drop for TrackLocalSender<Track> {
+    fn drop(&mut self) {
+        // Drop the last strong queue reference before waking a sleeping worker.
+        drop(std::mem::take(&mut self.queue));
+        self.new_samples_notify.notify_one();
+    }
+}
+
 async fn sample_sender<Track>(
     track: Arc<Track>,
     new_samples_notify: &Notify,
@@ -181,14 +188,12 @@ async fn sample_sender<Track>(
     loop {
         let frame = {
             let Some(queue) = queue.upgrade() else {
-                debug!("no sample queue available: stopping to submit samples");
-                continue;
+                return;
             };
 
-            let mut queue = queue.lock().await;
-            let Some(new_frame) = queue.pop_back() else {
-                drop(queue); // Important: drop the mutex
-
+            let frame = queue.lock().await.pop_back();
+            drop(queue);
+            let Some(new_frame) = frame else {
                 new_samples_notify.notified().await;
                 continue;
             };

@@ -91,6 +91,9 @@ function isFirefox(): boolean {
 
 const WEBRTC_CONNECT_TIMEOUT_MS = 15000
 const FALLBACK_RECONNECT_DELAY_MS = 500
+const MAX_AUTO_RECONNECT_ATTEMPTS = 3
+const AUTO_RECONNECT_DELAY_MS = 800
+const STABLE_CONNECTION_MS = 10_000
 
 export class Stream implements Component {
     private logger: Logger = new Logger()
@@ -128,6 +131,8 @@ export class Stream implements Component {
     private needsReconnectOnForeground = false
     private connectionGeneration = 0
     private autoReconnectAttempts = 0
+    private autoReconnectTimer: number | null = null
+    private connectedAt: number | null = null
     private foregroundRecoveryTimer: number | null = null
 
     constructor(api: Api, hostId: number, appId: number, settings: Settings, viewerScreenSize: [number, number], permissions: StreamPermissions) {
@@ -275,7 +280,7 @@ export class Stream implements Component {
                 })
             ])
 
-            this.autoReconnectAttempts = 0
+            this.connectedAt = performance.now()
             this.isReconnecting = false
             this.needsReconnectOnForeground = false
             this.markConnectionComplete()
@@ -337,24 +342,7 @@ export class Stream implements Component {
             return
         }
 
-        if (document.visibilityState !== "visible") {
-            this.needsReconnectOnForeground = true
-            this.debugLog(`Connection closed (${shutdownReason}) while hidden -> waiting for foreground to reconnect`)
-            return
-        }
-
-        if (this.autoReconnectAttempts < 3) {
-            this.autoReconnectAttempts++
-            this.debugLog(`Connection closed (${shutdownReason}) -> auto reconnecting (${this.autoReconnectAttempts}/3)...`)
-            window.setTimeout(() => {
-                if (this.connectionGeneration === gen && !this.manuallyStopped) {
-                    void this.reconnect(`auto-${shutdownReason ?? "closed"}`)
-                }
-            }, 800)
-            return
-        }
-
-        this.debugLog("Tried all configured transport options but no connection was possible", { type: "fatal" })
+        this.scheduleAutoReconnect(shutdownReason ?? "transport-closed")
     }
 
     private transport: Transport | null = null
@@ -401,6 +389,7 @@ export class Stream implements Component {
         })
     }
     private async restartWithFreshTransportFallback(transport: TransportType): Promise<void> {
+        this.clearAutoReconnect()
         this.isSwitchingTransport = true
         this.connectionGeneration++
         this.transportOverride = transport
@@ -427,8 +416,9 @@ export class Stream implements Component {
 
         await new Promise((resolve) => window.setTimeout(resolve, FALLBACK_RECONNECT_DELAY_MS))
 
-        this.ws = this.createControlWebSocket()
         this.isSwitchingTransport = false
+        if (this.manuallyStopped) return
+        this.ws = this.createControlWebSocket()
         this.sendInitMessage()
     }
 
@@ -902,17 +892,53 @@ export class Stream implements Component {
         if (this.ws !== ws || this.manuallyStopped || this.isReconnecting || this.isSwitchingTransport) {
             return
         }
+        this.scheduleAutoReconnect("websocket-closed")
+    }
+
+    private clearAutoReconnect(): void {
+        if (this.autoReconnectTimer !== null) {
+            window.clearTimeout(this.autoReconnectTimer)
+            this.autoReconnectTimer = null
+        }
+    }
+
+    private scheduleAutoReconnect(reason: string): void {
+        if (this.manuallyStopped || this.isReconnecting || this.isSwitchingTransport || this.autoReconnectTimer !== null) {
+            return
+        }
         if (document.visibilityState !== "visible") {
             this.needsReconnectOnForeground = true
             return
         }
-        void this.reconnect("websocket-closed")
+        this.needsReconnectOnForeground = false
+        if (this.connectedAt !== null && performance.now() - this.connectedAt >= STABLE_CONNECTION_MS) {
+            this.autoReconnectAttempts = 0
+        }
+        if (this.autoReconnectAttempts >= MAX_AUTO_RECONNECT_ATTEMPTS) {
+            this.debugLog("Tried all configured transport options but no connection was possible", { type: "fatal" })
+            return
+        }
+        const delay = AUTO_RECONNECT_DELAY_MS * 2 ** this.autoReconnectAttempts
+        this.autoReconnectTimer = window.setTimeout(() => {
+            this.autoReconnectTimer = null
+            if (document.visibilityState !== "visible") {
+                this.needsReconnectOnForeground = true
+                return
+            }
+            this.autoReconnectAttempts++
+            void this.reconnect(reason)
+        }, delay)
     }
 
     async reconnect(reason = "manual"): Promise<void> {
-        if (this.manuallyStopped || this.isReconnecting) {
+        if (this.manuallyStopped || this.isReconnecting || this.isSwitchingTransport) {
             return
         }
+        this.clearAutoReconnect()
+        if (reason === "manual") {
+            this.autoReconnectAttempts = 0
+        }
+        this.connectedAt = null
         this.isReconnecting = true
         this.needsReconnectOnForeground = false
         this.connectionGeneration++
@@ -932,7 +958,11 @@ export class Stream implements Component {
         if (this.transport) {
             const oldTransport = this.transport
             this.transport = null
-            await oldTransport.close()
+            try {
+                await oldTransport.close()
+            } catch (error) {
+                this.debugLog(`Failed to close old transport: ${error}`)
+            }
         }
 
         this.wsSendBuffer.length = 0
@@ -956,9 +986,12 @@ export class Stream implements Component {
             return
         }
 
-        this.ws = this.createControlWebSocket()
-        this.sendInitMessage()
-        this.isReconnecting = false
+        try {
+            this.ws = this.createControlWebSocket()
+            this.sendInitMessage()
+        } finally {
+            this.isReconnecting = false
+        }
     }
 
     handleForegroundReturn(): void {
@@ -975,15 +1008,15 @@ export class Stream implements Component {
         }
 
         const wsClosed = !this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING
-        if (this.needsReconnectOnForeground || wsClosed || !this.transport) {
-            void this.reconnect("foreground-resume")
+        if (this.needsReconnectOnForeground || wsClosed) {
+            this.scheduleAutoReconnect("foreground-resume")
             return
         }
 
         if (this.transport instanceof WebRTCTransport) {
             const state = this.transport.getConnectionState()
             if (state === "failed" || state === "closed") {
-                void this.reconnect(`webrtc-${state}`)
+                this.scheduleAutoReconnect(`webrtc-${state}`)
                 return
             }
         }
@@ -994,20 +1027,20 @@ export class Stream implements Component {
                 return
             }
             if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
-                void this.reconnect("foreground-ws-closed")
+                this.scheduleAutoReconnect("foreground-ws-closed")
                 return
             }
             if (this.transport instanceof WebRTCTransport) {
                 const state = this.transport.getConnectionState()
                 const iceState = this.transport.getIceConnectionState()
                 if (state === "failed" || state === "closed" || state === "disconnected" || iceState === "failed" || iceState === "disconnected") {
-                    void this.reconnect(`foreground-webrtc-${state ?? iceState}`)
+                    this.scheduleAutoReconnect(`foreground-webrtc-${state ?? iceState}`)
                     return
                 }
             }
             if (this.videoRenderer && "isPlaybackStalled" in this.videoRenderer && typeof (this.videoRenderer as any).isPlaybackStalled === "function" && (this.videoRenderer as any).isPlaybackStalled()) {
                 if ("isTrackEnded" in this.videoRenderer && typeof (this.videoRenderer as any).isTrackEnded === "function" && (this.videoRenderer as any).isTrackEnded()) {
-                    void this.reconnect("foreground-track-ended")
+                    this.scheduleAutoReconnect("foreground-track-ended")
                     return
                 }
                 if ("resumePlayback" in this.videoRenderer && typeof (this.videoRenderer as any).resumePlayback === "function") {
@@ -1041,6 +1074,7 @@ export class Stream implements Component {
 
     stop(): Promise<boolean> {
         this.manuallyStopped = true
+        this.clearAutoReconnect()
         if (this.foregroundRecoveryTimer != null) {
             window.clearTimeout(this.foregroundRecoveryTimer)
             this.foregroundRecoveryTimer = null

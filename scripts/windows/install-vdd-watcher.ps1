@@ -1,45 +1,70 @@
-﻿$ErrorActionPreference = "Stop"
+param([string]$PackagePath = $PSScriptRoot)
 
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $isAdmin) {
-    Write-Error "관리자 권한으로 실행해야 합니다. install-vdd-watcher.bat 를 실행해 주세요."
-    exit 1
+$ErrorActionPreference = 'Stop'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run install-vdd-watcher.bat to request administrator access.'
 }
 
-$taskName = "MoonlightWebVddWatcher"
-$watcherScript = Join-Path $PSScriptRoot "watch-web-server-vdd.ps1"
-$psExe = "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-$devcon = "C:\Users\hanbi\Downloads\VDD.Control.25.7.23\Dependencies\devcon.exe"
+$package = (Resolve-Path -LiteralPath $PackagePath).ProviderPath
+if (-not (Test-Path -LiteralPath (Join-Path $package 'web-server.exe') -PathType Leaf)) {
+    throw "web-server.exe was not found in $package."
+}
 
-Write-Output "[1/3] Stopping any existing watcher..."
+$taskName = 'MoonlightWebVddWatcher'
+$installDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'MoonlightWebVddWatcher'
+$watcherScript = Join-Path $installDir 'watch-web-server-vdd.ps1'
+$systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$adminsSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($adminsSid)
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in @($systemSid, $adminsSid)) {
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+}
+if (Test-Path -LiteralPath $installDir) {
+    $directory = Get-Item -LiteralPath $installDir
+    if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "The watcher directory must be a regular directory: $installDir"
+    }
+    $existingAcl = Get-Acl -LiteralPath $installDir
+    $rules = $existingAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    if (-not $existingAcl.AreAccessRulesProtected -or
+        $existingAcl.GetOwner([Security.Principal.SecurityIdentifier]) -notin @($systemSid, $adminsSid) -or
+        ($rules | Where-Object { $_.IdentityReference -notin @($systemSid, $adminsSid) })) {
+        throw "The existing watcher directory does not have the expected administrator-only permissions: $installDir"
+    }
+} else {
+    [void][IO.Directory]::CreateDirectory($installDir, $acl)
+}
+
+$source = Join-Path $PSScriptRoot 'watch-web-server-vdd.ps1'
 $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if ($existingTask) {
-    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+if ($existingTask -and $existingTask.State -eq 'Running') {
+    Stop-ScheduledTask -InputObject $existingTask
 }
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -match "watch-web-server-vdd\.ps1" } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+$staged = Join-Path $installDir ([IO.Path]::GetRandomFileName())
+try {
+    [IO.File]::WriteAllBytes($staged, [IO.File]::ReadAllBytes($source))
+    if (Test-Path -LiteralPath $watcherScript) {
+        Remove-Item -LiteralPath $watcherScript
+    }
+    [IO.File]::Move($staged, $watcherScript)
+} finally {
+    if (Test-Path -LiteralPath $staged) {
+        Remove-Item -LiteralPath $staged
+    }
+}
 
-Write-Output "[2/3] Registering Scheduled Task ($taskName as SYSTEM)..."
-$action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$watcherScript`""
+$psExe = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+$arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -PackagePath "{1}"' -f $watcherScript, $package
+$action = New-ScheduledTaskAction -Execute $psExe -Argument $arguments -WorkingDirectory $installDir
 $trigger = New-ScheduledTaskTrigger -AtStartup
-$principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) `
-    -RestartCount 3 `
-    -RestartInterval (New-TimeSpan -Minutes 1)
+$principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-
-Write-Output "[3/3] Starting watcher and syncing MttVDD with web-server.exe..."
 Start-ScheduledTask -TaskName $taskName
-Start-Sleep -Seconds 2
-
-$webRunning = [bool](Get-Process -Name "web-server" -ErrorAction SilentlyContinue)
-$taskState = (Get-ScheduledTask -TaskName $taskName).State
-Write-Output "Task State   : $taskState"
-Write-Output "web-server   : $webRunning"
-& $devcon status "Root\MttVDD"
+Write-Output "Started $taskName from $installDir."

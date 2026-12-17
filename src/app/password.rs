@@ -1,4 +1,4 @@
-use openssl::{hash::MessageDigest, pkcs5, rand::rand_bytes};
+use openssl::{hash::MessageDigest, memcmp, pkcs5, rand::rand_bytes};
 
 use crate::app::AppError;
 
@@ -53,10 +53,30 @@ impl StoragePassword {
         let mut hash = [0u8; 32];
         Self::hash(&self.salt, self.iterations, password, &mut hash)?;
 
-        Ok(self.hash == hash)
+        Ok(memcmp::eq(&self.hash, &hash))
     }
 
     pub fn needs_rehash(&self) -> bool {
         self.iterations < HASH_ITERATIONS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_matching_and_nonmatching_passwords() {
+        let salt = [1; 16];
+        let mut hash = [0; 32];
+        StoragePassword::hash(&salt, 1, "example", &mut hash).unwrap();
+        let password = StoragePassword {
+            salt,
+            hash,
+            iterations: 1,
+        };
+
+        assert!(password.verify("example").unwrap());
+        assert!(!password.verify("different").unwrap());
     }
 }

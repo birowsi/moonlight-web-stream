@@ -15,7 +15,7 @@ Forked from [`MrCreativ3001/moonlight-web-stream`](https://github.com/MrCreativ3
   - Clamp negative frame durations on timestamp wrap/reset (`depackitize_pipe.ts`).
   - Match `VideoDecoder` in-band codec level strings to stream dimensions/fps (`codec_level.ts`).
   - Discard H.264 filler NALUs (`annex_b_translator.ts`) and reset `MediaSourceDecoder` buffers on tab return (`media_source_decoder.ts`).
-- **Windows host scripts (`scripts/windows/`)**: PowerShell/batch helpers for Sunshine VDD display switching, DPI scaling, adapter metrics, and firewall rules.
+- **Windows host scripts (`scripts/windows/`)**: PowerShell and batch helpers for Sunshine VDD switching and DPI scaling. Place the scripts beside `web-server.exe`. Run `install-vdd-watcher.bat` after installing MttVDD to move the scheduled watcher to an administrator-only directory under Program Files.
 
 ---
 
@@ -28,7 +28,7 @@ Forked from [`MrCreativ3001/moonlight-web-stream`](https://github.com/MrCreativ3
 - **사이드바 간편 전환 & 화면 배율/채우기**: 사이드바 하단에서 `터치` / `포인트 및 드래그` 모드를 바로 전환할 수 있으며, 화면 배율(`100-200%`), 꽉 채우기, 패닝 및 UI 배율(`100-150%`)을 지원합니다.
 - **iPadOS / Apple 입력 및 전체 화면 보완**: `Win` / `Cmd` 조합 키 고정 방지(모디파이어 동기화), Apple CapsLock 처리, Sunshine 가상 터치용 음수 터치 ID 매핑, 뷰포트 풀스크린 폴백 및 키보드 오프셋 보정을 적용했습니다.
 - **업스트림 `v3.x` 프론트엔드 패치 반영**: 타임스탬프 랩어라운드 음수 duration 클램핑, 해상도/FPS별 `VideoDecoder` 코덱 레벨 계산, H.264 Filler NALU 제거, `MediaSourceDecoder` 탭 전환 복구를 반영했습니다.
-- **Windows 보조 스크립트 (`scripts/windows/`)**: MttVDD 가상 디스플레이 전환, DPI 스케일링, 네트워크 메트릭 및 방화벽 설정 스크립트를 포함합니다.
+- **Windows 보조 스크립트 (`scripts/windows/`)**: MttVDD 가상 디스플레이 전환과 DPI 배율 설정을 지원합니다. 스크립트를 `web-server.exe`와 같은 폴더에 두고, MttVDD 설치 후 `install-vdd-watcher.bat`을 실행하면 감시 작업이 Program Files의 관리자 전용 폴더에서 실행됩니다.
 
 ---
 

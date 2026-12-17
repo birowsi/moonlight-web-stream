@@ -89,6 +89,8 @@ export class StreamInput {
     private mouseRelative: DataTransportChannel | null = null
     private touch: DataTransportChannel | null = null
     private controllers: DataTransportChannel | null = null
+    private readonly onTouchDataReceived = this.onTouchData.bind(this)
+    private readonly onControllerDataReceived = this.onControllerData.bind(this)
     private controllerInputs: Array<DataTransportChannel | null> = []
 
     private touchSupported: boolean | null = null
@@ -116,16 +118,17 @@ export class StreamInput {
         this.mouseRelative = this.getDataChannel(transport, TransportChannelId.MOUSE_RELATIVE)
 
         if (this.touch) {
-            this.touch.removeReceiveListener(this.onTouchData.bind(this))
+            this.touch.removeReceiveListener(this.onTouchDataReceived)
         }
+        this.touchContacts.clear()
         this.touch = this.getDataChannel(transport, TransportChannelId.TOUCH)
-        this.touch.addReceiveListener(this.onTouchData.bind(this))
+        this.touch.addReceiveListener(this.onTouchDataReceived)
 
         if (this.controllers) {
-            this.controllers.removeReceiveListener(this.onTouchData.bind(this))
+            this.controllers.removeReceiveListener(this.onControllerDataReceived)
         }
         this.controllers = this.getDataChannel(transport, TransportChannelId.CONTROLLERS)
-        this.controllers.addReceiveListener(this.onControllerData.bind(this))
+        this.controllers.addReceiveListener(this.onControllerDataReceived)
 
         this.controllerInputs.length = 0
         for (let i = 0; i < 16; i++) {
@@ -172,7 +175,7 @@ export class StreamInput {
     private metaComboKeys: Set<number> = new Set()
     private lastAppleCapsLockEventTime = 0
     private lastAppleCapsLockModifierState: boolean | null = null
-    private touchContactIds: Map<number, number> = new Map()
+    private touchContacts = new Map<number, { id: number, position: [number, number] }>()
 
     onKeyDown(event: KeyboardEvent) {
         this.sendKeyEvent(true, event)
@@ -1065,7 +1068,7 @@ export class StreamInput {
         const x = (clientX - rect.left) / rect.width
         const y = (clientY - rect.top) / rect.height
 
-        if (x < 0 || x > 1.0 || y < 0 || y > 1.0) {
+        if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) {
             // invalid touch
             return null
         }
@@ -1074,27 +1077,29 @@ export class StreamInput {
     private sendTouch(type: number, touch: Touch, rect: DOMRect) {
         // Browser touch identifiers may have their sign bit set. Sunshine's
         // virtual HID requires non-negative contact IDs, so allocate small IDs.
-        let contactId = this.touchContactIds.get(touch.identifier)
-        if (contactId === undefined) {
-            if (type !== 0) return
-            const used = new Set(this.touchContactIds.values())
-            contactId = 0
-            while (used.has(contactId)) contactId++
-            this.touchContactIds.set(touch.identifier, contactId)
+        const position = this.calcNormalizedPosition(touch.clientX, touch.clientY, rect)
+        let contact = this.touchContacts.get(touch.identifier)
+        if (!contact) {
+            if (type !== 0 || !position) return
+            const used = new Set(Array.from(this.touchContacts.values(), contact => contact.id))
+            let id = 0
+            while (used.has(id)) id++
+            contact = { id, position }
+            this.touchContacts.set(touch.identifier, contact)
+        } else if (position) {
+            contact.position = position
+        } else if (type !== 2) {
+            return
         }
-        if (type === 2) this.touchContactIds.delete(touch.identifier)
+        if (type === 2) this.touchContacts.delete(touch.identifier)
 
         this.buffer.reset()
 
         this.buffer.putU8(type)
 
-        this.buffer.putU32(contactId)
+        this.buffer.putU32(contact.id)
 
-        const position = this.calcNormalizedPosition(touch.clientX, touch.clientY, rect)
-        if (!position) {
-            return
-        }
-        const [x, y] = position
+        const [x, y] = contact.position
         this.buffer.putF32(x)
         this.buffer.putF32(y)
 
