@@ -90,6 +90,7 @@ function isFirefox(): boolean {
 }
 
 const WEBRTC_CONNECT_TIMEOUT_MS = 15000
+const WEBRTC_FIRST_FRAME_TIMEOUT_MS = 6000
 const FALLBACK_RECONNECT_DELAY_MS = 500
 const MAX_AUTO_RECONNECT_ATTEMPTS = 3
 const AUTO_RECONNECT_DELAY_MS = 800
@@ -184,6 +185,7 @@ export class Stream implements Component {
         this.hasConnectionComplete = false
         this.hasVideoReady = false
         this.hasDispatchedVideoReady = false
+        this.connectedAt = null
     }
     private markConnectionComplete() {
         this.hasConnectionComplete = true
@@ -199,6 +201,9 @@ export class Stream implements Component {
         }
 
         this.hasDispatchedVideoReady = true
+        if (!(this.transport instanceof WebRTCTransport)) {
+            this.connectedAt = performance.now()
+        }
         const event: InfoEvent = new CustomEvent("stream-info", {
             detail: { type: "videoReady" }
         })
@@ -280,7 +285,6 @@ export class Stream implements Component {
                 })
             ])
 
-            this.connectedAt = performance.now()
             this.isReconnecting = false
             this.needsReconnectOnForeground = false
             this.markConnectionComplete()
@@ -327,7 +331,7 @@ export class Stream implements Component {
                 return
             }
 
-            if (shutdownReason == "failednoconnect") {
+            if (shutdownReason == "failednoconnect" && this.permissions.allow_transport_websockets) {
                 this.debugLog("Failed to establish WebRTC connection. Falling back to Web Socket transport.", { type: "ifErrorDescription" })
                 await this.restartWithFreshTransportFallback("websocket")
                 return
@@ -597,8 +601,30 @@ export class Stream implements Component {
             return "failednoconnect"
         }
 
+        const renderer = this.videoRenderer
         return new Promise((resolve) => {
+            let closed = false
+            const firstFrameTimeout = window.setTimeout(async () => {
+                const decodedFrame = await transport.hasDecodedVideoFrame()
+                if (closed || this.manuallyStopped || this.transport !== transport) return
+                const playbackStalled = renderer?.isPlaybackStalled?.()
+                const videoStarted = decodedFrame === true || playbackStalled === false ||
+                    (decodedFrame === undefined && playbackStalled === undefined && this.hasVideoReady)
+                if (videoStarted) {
+                    this.connectedAt = performance.now()
+                    return
+                }
+                this.debugLog("WebRTC connected but no decoded video frame arrived")
+                try {
+                    await transport.close()
+                } catch (error) {
+                    this.debugLog(`Failed to close WebRTC before falling back: ${error}`)
+                }
+                resolve("failednoconnect")
+            }, WEBRTC_FIRST_FRAME_TIMEOUT_MS)
             transport.onclose = (shutdown) => {
+                closed = true
+                window.clearTimeout(firstFrameTimeout)
                 resolve(shutdown)
             }
         })
@@ -686,15 +712,15 @@ export class Stream implements Component {
         })
         this.debugLog(`Transport supports these video codecs: ${JSON.stringify(transportCodecSupport)}`)
 
+        const video = this.transport.getChannel(TransportChannelId.HOST_VIDEO)
         const videoSettings: VideoPipelineOptions = {
             supportedVideoCodecs: andVideoCodecs(codecHint, transportCodecSupport),
             canvasRenderer: this.settings.canvasRenderer,
-            forceVideoElementRenderer: this.settings.forceVideoElementRenderer,
+            forceVideoElementRenderer: video.type === "videotrack" && this.settings.forceVideoElementRenderer,
             canvasVsync: this.settings.canvasVsync
         }
 
         let pipelineCodecSupport
-        const video = this.transport.getChannel(TransportChannelId.HOST_VIDEO)
         if (video.type == "videotrack") {
             const { videoRenderer, supportedCodecs, error } = await buildVideoPipeline("videotrack", videoSettings, this.logger)
 
@@ -937,8 +963,8 @@ export class Stream implements Component {
         this.clearAutoReconnect()
         if (reason === "manual") {
             this.autoReconnectAttempts = 0
+            this.transportOverride = null
         }
-        this.connectedAt = null
         this.isReconnecting = true
         this.needsReconnectOnForeground = false
         this.connectionGeneration++
@@ -952,7 +978,6 @@ export class Stream implements Component {
             detail: { type: "reconnecting", reason }
         }) as InfoEvent)
 
-        this.transportOverride = null
         this.resetVideoReadyState()
 
         if (this.transport) {

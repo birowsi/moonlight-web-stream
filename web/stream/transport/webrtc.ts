@@ -407,6 +407,18 @@ export class WebRTCTransport implements Transport {
         return this.peer?.iceConnectionState
     }
 
+    async hasDecodedVideoFrame(): Promise<boolean | undefined> {
+        if (!this.videoReceiver) return false
+        try {
+            const stats = await this.videoReceiver.getStats()
+            const video = Array.from(stats.values()).find(report => report.type === "inbound-rtp")
+            return typeof video?.framesDecoded === "number" ? video.framesDecoded > 0 : undefined
+        } catch (error) {
+            this.logger?.debug(`Could not read WebRTC video frame statistics: ${error}`)
+            return undefined
+        }
+    }
+
     async getStats(): Promise<Record<string, StatValue>> {
         const statsData: Record<string, StatValue> = {}
 

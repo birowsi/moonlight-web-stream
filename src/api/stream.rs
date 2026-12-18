@@ -265,6 +265,7 @@ pub async fn start_host(
         .await;
 
         // Redirect ipc message into ws
+        let close_session = session.clone();
         spawn({
             let mut ipc_sender = ipc_sender.clone();
             async move {
@@ -337,12 +338,13 @@ pub async fn start_host(
             .await;
 
         // Redirect ws message into ipc
+        let mut close_reason = None;
         while let Some(Ok(message)) = stream.recv().await {
             match message {
                 Message::Text(text) => {
                     let Ok(message) = serde_json::from_str::<StreamClientMessage>(&text) else {
                         warn!("[Stream]: failed to deserialize from json");
-                        return;
+                        break;
                     };
 
                     ipc_sender.send(ServerIpcMessage::WebSocket(message)).await;
@@ -352,9 +354,15 @@ pub async fn start_host(
                         .send(ServerIpcMessage::WebSocketTransport(binary))
                         .await;
                 }
+                Message::Close(reason) => {
+                    close_reason = reason;
+                    break;
+                }
                 _ => {}
             }
         }
+        let _ = close_session.close(close_reason).await;
+        ipc_sender.send(ServerIpcMessage::Stop).await;
     });
 
     Ok(response)

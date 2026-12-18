@@ -29,6 +29,8 @@ export interface VideoRenderer extends Component, Pipe {
     /// Don't work inside a worker
     unmount(parent: HTMLElement): void
 
+    isPlaybackStalled?(): boolean
+
     /// Optional: Set HDR mode (enabled/disabled)
     setHdrMode?(enabled: boolean): void
 }
