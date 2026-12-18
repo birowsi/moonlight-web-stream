@@ -66,17 +66,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verifies_matching_and_nonmatching_passwords() {
+    fn verifies_matching_and_nonmatching_passwords() -> Result<(), AppError> {
         let salt = [1; 16];
         let mut hash = [0; 32];
-        StoragePassword::hash(&salt, 1, "example", &mut hash).unwrap();
+        StoragePassword::hash(&salt, 1, "example", &mut hash)?;
         let password = StoragePassword {
             salt,
             hash,
             iterations: 1,
         };
 
-        assert!(password.verify("example").unwrap());
-        assert!(!password.verify("different").unwrap());
+        assert!(password.verify("example")?);
+        assert!(!password.verify("different")?);
+        Ok(())
     }
 }
