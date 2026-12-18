@@ -342,7 +342,7 @@ export class Stream implements Component {
             return
         }
 
-        this.scheduleAutoReconnect(shutdownReason ?? "transport-closed")
+        this.scheduleAutoReconnect(String(shutdownReason ?? "transport-closed"))
     }
 
     private transport: Transport | null = null
