@@ -1,0 +1,50 @@
+name: Custom Moonlight Windows package
+on:
+  push:
+    branches: [build/windows-6306f3c]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build and test the custom package
+        shell: pwsh
+        run: |
+          npm.cmd ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vc = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          @"
+          @echo off
+          call "$vc"
+          if errorlevel 1 exit /b %errorlevel%
+          set "PATH=C:\Strawberry\perl\bin;%PATH%"
+          set "LIBCLANG_PATH=C:\Program Files\LLVM\bin"
+          cargo build --release --workspace --locked
+          if errorlevel 1 exit /b %errorlevel%
+          cargo test --release --workspace --locked
+          if errorlevel 1 exit /b %errorlevel%
+          call npm.cmd run build-light
+          exit /b %errorlevel%
+          "@ | Set-Content -LiteralPath build-package.cmd -Encoding ascii
+          ./build-package.cmd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item target/release/web-server.exe,target/release/streamer.exe -Destination package
+          Copy-Item -LiteralPath dist -Destination package/static -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moonlight-custom-6306f3c-windows
+          path: package/
+          if-no-files-found: error
+          retention-days: 2
+
