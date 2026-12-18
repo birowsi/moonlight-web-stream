@@ -111,7 +111,7 @@ where
         };
 
         let track = Arc::new(track);
-        let track_sender = peer.add_track(track.track()).await?;
+        let track_sender = peer.add_track(Arc::clone(&track).track()).await?;
 
         let new_samples_notify = self.new_samples_notify.clone();
         let queue = Arc::downgrade(&self.queue);

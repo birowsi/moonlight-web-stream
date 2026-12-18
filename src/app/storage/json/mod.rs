@@ -73,23 +73,6 @@ impl Session {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_expires_at_its_deadline() {
-        let created_at = Instant::now();
-        let session = Session {
-            created_at,
-            expiration: Duration::from_secs(30),
-            user_id: 1,
-        };
-        assert!(!session.is_expired_at(created_at + Duration::from_secs(29)));
-        assert!(session.is_expired_at(created_at + Duration::from_secs(30)));
-    }
-}
-
 impl JsonStorage {
     pub async fn load(
         file: PathBuf,
@@ -817,5 +800,22 @@ impl Storage for JsonStorage {
         }
 
         Ok(user_hosts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_expires_at_its_deadline() {
+        let created_at = Instant::now();
+        let session = Session {
+            created_at,
+            expiration: Duration::from_secs(30),
+            user_id: 1,
+        };
+        assert!(!session.is_expired_at(created_at + Duration::from_secs(29)));
+        assert!(session.is_expired_at(created_at + Duration::from_secs(30)));
     }
 }
