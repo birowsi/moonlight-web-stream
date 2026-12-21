@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$PackagePath)
 $ErrorActionPreference = 'Stop'
 $webPath = Join-Path $PackagePath 'web-server.exe'
 $streamerPath = Join-Path $PackagePath 'streamer.exe'
-$pnpUtil = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+$devCon = Join-Path $PSScriptRoot 'devcon.exe'
 $logFile = Join-Path $PSScriptRoot 'vdd-watcher.log'
 
 function Write-WatcherLog([string]$Message) {
@@ -22,16 +22,16 @@ function Get-PackageProcesses {
 
 function Sync-VddState([bool]$WebRunning) {
     $devices = Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display'" |
-        Where-Object { $_.Present -and $_.HardwareID -contains 'Root\MttVDD' }
+        Where-Object { ($_.Present -or $_.ConfigManagerErrorCode -eq 22) -and $_.HardwareID -contains 'Root\MttVDD' }
     foreach ($device in $devices) {
         $problem = $device.ConfigManagerErrorCode
-        $command = if ($WebRunning -and $problem -eq 22) { '/enable-device' }
-            elseif ($WebRunning -and $problem -gt 0) { '/restart-device' }
-            elseif (-not $WebRunning -and $problem -eq 0) { '/disable-device' }
+        $command = if ($WebRunning -and $problem -eq 22) { 'enable' }
+            elseif ($WebRunning -and $problem -gt 0) { 'restart' }
+            elseif (-not $WebRunning -and $problem -eq 0) { 'disable' }
         if ($command) {
-            $output = & $pnpUtil $command $device.PNPDeviceID 2>&1 | Out-String
+            $output = & $devCon $command "@$($device.PNPDeviceID)" 2>&1 | Out-String
             if ($LASTEXITCODE -ne 0) {
-                throw "PnPUtil $command failed ($LASTEXITCODE): $($output.Trim())"
+                throw "DevCon $command failed ($LASTEXITCODE): $($output.Trim())"
             }
             Write-WatcherLog "$command $($device.PNPDeviceID)"
         }

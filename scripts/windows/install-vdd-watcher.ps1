@@ -1,4 +1,7 @@
-param([string]$PackagePath = $PSScriptRoot)
+param(
+    [string]$PackagePath = $PSScriptRoot,
+    [string]$DevConPath = (Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads\VDD.Control.25.7.23\Dependencies\devcon.exe')
+)
 
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -40,6 +43,31 @@ if (Test-Path -LiteralPath $installDir) {
 }
 
 $source = Join-Path $PSScriptRoot 'watch-web-server-vdd.ps1'
+$installedDevCon = Join-Path $installDir 'devcon.exe'
+if (Test-Path -LiteralPath $installedDevCon) {
+    $existingDevCon = Get-Item -LiteralPath $installedDevCon -Force
+    if ($existingDevCon.PSIsContainer -or ($existingDevCon.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "The installed DevCon must be a regular file: $installedDevCon"
+    }
+} else {
+    $stagedDevCon = Join-Path $installDir ("devcon-" + [guid]::NewGuid().ToString('N') + '.exe')
+    try {
+        Copy-Item -LiteralPath $DevConPath -Destination $stagedDevCon
+        $signature = Get-AuthenticodeSignature -LiteralPath $stagedDevCon
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
+            throw 'The VDD watcher requires a valid Microsoft-signed DevCon executable.'
+        }
+        [IO.File]::Move($stagedDevCon, $installedDevCon)
+    } finally {
+        if (Test-Path -LiteralPath $stagedDevCon) {
+            Remove-Item -LiteralPath $stagedDevCon
+        }
+    }
+}
+$signature = Get-AuthenticodeSignature -LiteralPath $installedDevCon
+if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
+    throw 'The installed DevCon must have a valid Microsoft signature.'
+}
 $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($existingTask -and $existingTask.State -eq 'Running') {
     Stop-ScheduledTask -InputObject $existingTask
