@@ -1,6 +1,9 @@
 use std::{
     process::Stdio,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        LazyLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -26,6 +29,27 @@ use crate::app::{
     host::{AppId, HostId},
     user::AuthenticatedUser,
 };
+
+// A fixed, incompressible payload bounds the cost and avoids measuring proxy compression.
+static QUALITY_PROBE: LazyLock<actix_web::web::Bytes> = LazyLock::new(|| {
+    let mut data = vec![0; 512 * 1024];
+    let mut state = 0xE37A_8C29u32;
+    for chunk in data.chunks_exact_mut(4) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        chunk.copy_from_slice(&state.to_le_bytes());
+    }
+    actix_web::web::Bytes::from(data)
+});
+
+#[get("/host/quality-probe")]
+pub async fn quality_probe(_user: AuthenticatedUser) -> HttpResponse {
+    HttpResponse::Ok()
+        .content_type("application/octet-stream")
+        .insert_header(("Cache-Control", "private, no-store, no-transform"))
+        .body(QUALITY_PROBE.clone())
+}
 
 #[get("/host/stream")]
 #[instrument(name = "start_host", skip(web_app, user, payload), fields(user_id = %user.id()))]

@@ -1,8 +1,9 @@
-import { Api } from "../api.js"
+import { Api, apiQualityProbe } from "../api.js"
 import { App, ConnectionStatus, GeneralClientMessage, GeneralServerMessage, StreamCapabilities, StreamClientMessage, StreamPermissions, StreamServerMessage, StreamSettings, TransportChannelId } from "../api_bindings.js"
 import { showNotification } from "../component/notification.js"
 import { Component } from "../component/index.js"
 import { Settings, TransportType } from "../component/settings_menu.js"
+import { AdaptiveQuality, measureStreamConnection, type QualityProbe } from "./adaptive_quality.js"
 import { AudioPlayer } from "./audio/index.js"
 import { DisabledAudioPlayer } from "./audio/disabled_player.js"
 import { buildAudioPipeline } from "./audio/pipeline.js"
@@ -95,6 +96,7 @@ const FALLBACK_RECONNECT_DELAY_MS = 500
 const MAX_AUTO_RECONNECT_ATTEMPTS = 3
 const AUTO_RECONNECT_DELAY_MS = 800
 const STABLE_CONNECTION_MS = 10_000
+const QUALITY_SAMPLE_INTERVAL_MS = 2500
 
 export class Stream implements Component {
     private logger: Logger = new Logger()
@@ -119,6 +121,10 @@ export class Stream implements Component {
 
     private input: StreamInput
     private stats: StreamStats
+    private readonly quality: AdaptiveQuality | null
+    private qualityProbe: Promise<QualityProbe | null> | null = null
+    private qualityTimer: number | null = null
+    private activeBitrate = 0
 
     private streamerSize: [number, number]
     private hasConnectionComplete = false
@@ -153,6 +159,9 @@ export class Stream implements Component {
         this.applyBrowserAudioSessionPolicy()
 
         this.streamerSize = getStreamerSize(settings, viewerScreenSize)
+        this.quality = settings.adaptiveQuality === true
+            ? new AdaptiveQuality(...this.streamerSize, settings.fps, permissions.maximum_bitrate_kbps, !this.clientAudioMuted)
+            : null
 
         this.ws = this.createControlWebSocket()
         this.sendInitMessage()
@@ -182,6 +191,8 @@ export class Stream implements Component {
         }
     }
     private resetVideoReadyState() {
+        this.stopQualityMonitoring()
+        this.stats.setTransport(null)
         this.hasConnectionComplete = false
         this.hasVideoReady = false
         this.hasDispatchedVideoReady = false
@@ -201,6 +212,7 @@ export class Stream implements Component {
         }
 
         this.hasDispatchedVideoReady = true
+        this.startQualityMonitoring()
         if (!(this.transport instanceof WebRTCTransport)) {
             this.connectedAt = performance.now()
         }
@@ -319,6 +331,9 @@ export class Stream implements Component {
 
     async startConnection() {
         const gen = ++this.connectionGeneration
+        if (this.quality) {
+            this.qualityProbe ??= measureStreamConnection(signal => apiQualityProbe(this.api, signal))
+        }
         this.debugLog(`Permissions: ${JSON.stringify(this.permissions)}`)
 
         const desiredTransport = this.transportOverride ?? this.settings.dataTransport
@@ -434,7 +449,7 @@ export class Stream implements Component {
         this.transport = transport
 
         this.input.setTransport(this.transport)
-        this.stats.setTransport(this.transport)
+        this.stats.setTransport(this.transport, this.quality !== null && transport instanceof WebSocketTransport)
 
         const rtt = this.transport.getChannel(TransportChannelId.RTT)
         if (rtt.type == "data") {
@@ -574,7 +589,7 @@ export class Stream implements Component {
         }
 
         // Starting the stream will start negotiation
-        await this.startStream(videoCodecSupport)
+        if (!await this.startStream(videoCodecSupport, transport)) return "disconnect"
 
         // Wait for negotiation, but don't let a stuck ICE check block fallback forever.
         const result = await new Promise<boolean>((resolve) => {
@@ -651,7 +666,7 @@ export class Stream implements Component {
             return
         }
 
-        await this.startStream(videoCodecSupport)
+        if (!await this.startStream(videoCodecSupport, transport)) return "disconnect"
 
         return new Promise((resolve) => {
             transport.onclose = (shutdown) => {
@@ -832,9 +847,20 @@ export class Stream implements Component {
 
         return true
     }
-    private async startStream(videoCodecSupport: VideoCodecSupport): Promise<void> {
+    private async startStream(videoCodecSupport: VideoCodecSupport, transport: Transport): Promise<boolean> {
+        const generation = this.connectionGeneration
+        const probe = this.qualityProbe ? await this.qualityProbe : null
+        if (this.manuallyStopped || generation !== this.connectionGeneration || transport !== this.transport ||
+            (this.ws.readyState !== WebSocket.OPEN && this.ws.readyState !== WebSocket.CONNECTING)) return false
+
+        this.activeBitrate = this.quality?.select(probe, this.settings.bitrate) ?? this.settings.bitrate
+        this.stats.setRequestedBitrate(this.activeBitrate)
+        if (this.quality) {
+            const basis = probe ? `${Math.round(probe.throughputKbps)} Kbps measured` : "configured fallback"
+            this.debugLog(`Adaptive bitrate requested ${this.activeBitrate} Kbps (${basis})`)
+        }
         const settings: StreamSettings = {
-            bitrate_kbps: this.settings.bitrate,
+            bitrate_kbps: this.activeBitrate,
             fps: this.settings.fps,
             width: this.streamerSize[0],
             height: this.streamerSize[1],
@@ -862,6 +888,51 @@ export class Stream implements Component {
         }
 
         this.sendWsMessage(message)
+        return true
+    }
+
+    private stopQualityMonitoring(): void {
+        if (this.qualityTimer !== null) {
+            window.clearInterval(this.qualityTimer)
+            this.qualityTimer = null
+        }
+        this.quality?.resetMeasurements()
+    }
+
+    private startQualityMonitoring(): void {
+        const quality = this.quality
+        const transport = this.transport
+        const generation = this.connectionGeneration
+        if (!quality || !transport || this.qualityTimer !== null) return
+
+        let pending = false
+        this.qualityTimer = window.setInterval(async () => {
+            if (pending || this.manuallyStopped || this.isReconnecting || this.autoReconnectTimer !== null) return
+            if (document.visibilityState !== "visible") {
+                quality.resetMeasurements()
+                return
+            }
+            pending = true
+            try {
+                const sample = transport instanceof WebRTCTransport
+                    ? await transport.getQualitySample()
+                    : { rttMs: this.stats.getRecentBrowserRtt() }
+                if (generation !== this.connectionGeneration || this.manuallyStopped ||
+                    this.autoReconnectTimer !== null || document.visibilityState !== "visible") return
+                const next = quality.observe(sample, this.activeBitrate, performance.now())
+                if (next !== null) {
+                    this.debugLog(`Sustained congestion. Reconnecting at up to ${next} Kbps.`)
+                    void this.reconnect("adaptive-bitrate")
+                }
+            } catch (error) {
+                if (generation === this.connectionGeneration) {
+                    quality.resetMeasurements()
+                    this.logger.debug(`Could not sample connection quality: ${error}`)
+                }
+            } finally {
+                pending = false
+            }
+        }, QUALITY_SAMPLE_INTERVAL_MS)
     }
 
     mount(parent: HTMLElement): void {
@@ -964,7 +1035,9 @@ export class Stream implements Component {
         if (reason === "manual") {
             this.autoReconnectAttempts = 0
             this.transportOverride = null
+            this.quality?.resetRecovery()
         }
+        if (reason !== "adaptive-bitrate") this.qualityProbe = null
         this.isReconnecting = true
         this.needsReconnectOnForeground = false
         this.connectionGeneration++
@@ -1099,6 +1172,8 @@ export class Stream implements Component {
 
     stop(): Promise<boolean> {
         this.manuallyStopped = true
+        this.stopQualityMonitoring()
+        this.stats.setTransport(null)
         this.clearAutoReconnect()
         if (this.foregroundRecoveryTimer != null) {
             window.clearTimeout(this.foregroundRecoveryTimer)

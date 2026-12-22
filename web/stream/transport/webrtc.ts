@@ -1,4 +1,6 @@
 import { StreamSignalingMessage, TransportChannelId } from "../../api_bindings.js";
+import type { QualitySample } from "../adaptive_quality.js";
+import { preferOpusStereo } from "./opus_sdp.js";
 import { Logger } from "../log.js";
 import { StatValue } from "../stats.js";
 import { CAPABILITIES_CODECS, emptyVideoCodecs, maybeVideoCodecs, VideoCodecSupport } from "../video.js";
@@ -11,6 +13,7 @@ export class WebRTCTransport implements Transport {
 
     private peer: RTCPeerConnection | null = null
     private muteAudio: boolean
+    private lastVideoPackets: { id: string, received: number, lost: number } | null = null
 
     constructor(logger?: Logger, options?: { muteAudio?: boolean }) {
         this.logger = logger ?? null
@@ -107,7 +110,18 @@ export class WebRTCTransport implements Transport {
                         }
                     }
                 }
-                await this.peer.setLocalDescription()
+                const answer = await this.peer.createAnswer()
+                const stereoSdp = !this.muteAudio && answer.sdp ? preferOpusStereo(answer.sdp) : answer.sdp
+                if (stereoSdp !== answer.sdp) {
+                    try {
+                        await this.peer.setLocalDescription({ type: answer.type, sdp: stereoSdp })
+                    } catch (error) {
+                        this.logger?.debug(`Browser rejected stereo Opus preferences: ${error}`)
+                        await this.peer.setLocalDescription(answer)
+                    }
+                } else {
+                    await this.peer.setLocalDescription(answer)
+                }
                 const localDescription = this.peer.localDescription
                 if (!localDescription) {
                     this.logger?.debug("Peer didn't have a localDescription whilst receiving an offer and trying to answer")
@@ -417,6 +431,31 @@ export class WebRTCTransport implements Transport {
             this.logger?.debug(`Could not read WebRTC video frame statistics: ${error}`)
             return undefined
         }
+    }
+
+    async getQualitySample(): Promise<QualitySample> {
+        if (!this.peer || !this.videoReceiver) return {}
+        const stats = await this.peer.getStats()
+        const video = Array.from(stats.values()).find(report => report.type === "inbound-rtp" &&
+            (report.kind ?? report.mediaType) === "video" && report.packetsReceived > 0)
+        if (!video) return {}
+
+        const pair = stats.get(stats.get(video.transportId)?.selectedCandidatePairId)
+        const sample: QualitySample = {
+            rttMs: typeof pair?.currentRoundTripTime === "number" ? pair.currentRoundTripTime * 1000 : undefined,
+            jitterMs: typeof video.jitter === "number" ? video.jitter * 1000 : undefined,
+        }
+
+        if (typeof video.packetsLost === "number") {
+            const previous = this.lastVideoPackets
+            this.lastVideoPackets = { id: video.id, received: video.packetsReceived, lost: video.packetsLost }
+            if (previous && previous.id === video.id) {
+                const received = video.packetsReceived - previous.received
+                const lost = Math.max(0, video.packetsLost - previous.lost)
+                if (received >= 0 && received + lost >= 30) sample.lossRatio = lost / (received + lost)
+            }
+        }
+        return sample
     }
 
     async getStats(): Promise<Record<string, StatValue>> {

@@ -4,6 +4,7 @@ Forked from [`MrCreativ3001/moonlight-web-stream`](https://github.com/MrCreativ3
 
 ## Custom Changes
 
+- **Adaptive bitrate**: Enabled by default. The browser measures the connection before starting and selects a bitrate based on resolution, frame rate, and role limits. Sustained congestion can trigger a reconnect at a lower bitrate. Turn it off in video settings to use a fixed bitrate.
 - **Preserve iPad background audio (`muteClientAudio`)**: Sidebar & settings toggle that negotiates WebRTC audio as `inactive`, sets `navigator.audioSession.type = "ambient"`, and skips creating `<audio>` / `AudioContext` so background music in Chrome/iOS is not interrupted.
 - **App-switch recovery & auto-reconnect**: Resumes paused `<video>` playback and rebinds/reconnects dropped WebRTC/WebSocket sessions automatically on `visibilitychange` / `pageshow` / `focus`. Includes a manual `Reconnect` button in the sidebar.
 - **Sidebar quick controls & viewport zoom**: One-tap `Touch` / `Point and Drag` mode toggle at the bottom of the sidebar, stream zoom (`100-200%`), fill-screen crop, X/Y panning, and UI scale (`100-150%`).
@@ -23,6 +24,7 @@ Forked from [`MrCreativ3001/moonlight-web-stream`](https://github.com/MrCreativ3
 
 `v2.10.0` 기반의 개인 커스텀 포크로, 아이패드(Chrome / Safari PWA) 사용성과 입력/화면 문제를 개선하고 `v3.x` 프론트엔드 버그픽스를 일부 반영했습니다.
 
+- **연결에 맞춰 비트레이트 자동 조절**: 재생을 시작하기 전에 연결을 측정하고, 해상도·프레임률·계정 권한에 맞춰 비트레이트를 고릅니다. 혼잡이 지속되면 비트레이트를 낮춰 재연결합니다. 고정 비트레이트를 쓰려면 영상 설정에서 끌 수 있습니다.
 - **아이패드 백그라운드 음악 유지 (브라우저 오디오 끄기)**: 사이드바 하단 및 설정에서 브라우저 오디오를 끄면 WebRTC 오디오를 `inactive`로 협상하고 `<audio>` / `AudioContext`를 생성하지 않아 아이패드 크롬 음악 재생이 끊기지 않습니다.
 - **앱 전환(Alt-Tab) 후 멈춤 복구 및 자동 재연결**: 다른 앱을 다녀온 뒤 일시정지된 `<video>`를 자동 재개하고, 백그라운드에서 끊긴 WebRTC/WebSocket 세션을 자동 재연결합니다. 사이드바 하단 수동 `재연결` 버튼도 포함했습니다.
 - **사이드바 간편 전환 & 화면 배율/채우기**: 사이드바 하단에서 `터치` / `포인트 및 드래그` 모드를 바로 전환할 수 있으며, 화면 배율(`100-200%`), 꽉 채우기, 패닝 및 UI 배율(`100-150%`)을 지원합니다.

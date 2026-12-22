@@ -63,6 +63,7 @@ export const ptBR: Translations = {
         down: "Baixo",
         video: "Vídeo",
         bitrate: "Taxa de bits (Kbps)",
+        adaptiveQuality: "Taxa de bits adaptativa",
         fps: "FPS",
         videoSize: "Resolução de Vídeo",
         native: "nativa",

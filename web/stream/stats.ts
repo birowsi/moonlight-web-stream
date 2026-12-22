@@ -11,6 +11,7 @@ export type StreamStatsData = {
     videoWidth: number | null
     videoHeight: number | null
     videoFps: number | null
+    requestedBitrateKbps: number | null
     videoPipeline: string | null
     audioPipeline: string | null
     hdrEnabled: boolean | null
@@ -39,6 +40,7 @@ function num(value: number | null | undefined, suffix?: string): string | null {
 export function streamStatsToText(statsData: StreamStatsData): string {
     let text = `stats:
 video information: ${statsData.videoCodec}, ${statsData.videoWidth}x${statsData.videoHeight}, ${statsData.videoFps} fps
+requested bitrate: ${num(statsData.requestedBitrateKbps, " Kbps")}
 HDR: ${statsData.hdrEnabled === true ? "Enabled" : statsData.hdrEnabled === false ? "Disabled" : "Unknown"}
 video pipeline: ${statsData.videoPipeline}
 audio pipeline: ${statsData.audioPipeline}
@@ -90,6 +92,9 @@ export class StreamStats {
     private enabled: boolean = false
     private transport: Transport | null = null
     private statsChannel: DataTransportChannel | null = null
+    private readonly receiveStats = this.onRawData.bind(this)
+    private monitorBrowserRtt = false
+    private browserRttAt = -Infinity
     private updateIntervalId: number | null = null
 
     private videoPipe: Pipe | null = null
@@ -99,6 +104,7 @@ export class StreamStats {
         videoWidth: null,
         videoHeight: null,
         videoFps: null,
+        requestedBitrateKbps: null,
         videoPipeline: null,
         audioPipeline: null,
         hdrEnabled: null,
@@ -122,27 +128,33 @@ export class StreamStats {
         }
     }
 
-    setTransport(transport: Transport) {
+    setTransport(transport: Transport | null, monitorBrowserRtt = false) {
+        this.statsChannel?.removeReceiveListener(this.receiveStats)
+        this.statsChannel = null
         this.transport = transport
+        this.monitorBrowserRtt = monitorBrowserRtt
+        this.browserRttAt = -Infinity
+        this.statsData.browserRtt = null
 
         this.checkEnabled()
     }
     private checkEnabled() {
-        if (this.enabled) {
-            if (this.statsChannel) {
-                this.statsChannel.removeReceiveListener(this.onRawData.bind(this))
-                this.statsChannel = null
-            }
-
+        if (this.enabled || this.monitorBrowserRtt) {
             if (!this.statsChannel && this.transport) {
                 const channel = this.transport.getChannel(TransportChannelId.STATS)
                 if (channel.type != "data") {
-                    this.logger?.debug(`Failed initialize debug transport channel because type is "${channel.type}" and not "data"`)
-                    return
+                    this.logger?.debug("Stats transport is not a data channel")
+                } else {
+                    channel.addReceiveListener(this.receiveStats)
+                    this.statsChannel = channel
                 }
-                channel.addReceiveListener(this.onRawData.bind(this))
-                this.statsChannel = channel
             }
+        } else {
+            this.statsChannel?.removeReceiveListener(this.receiveStats)
+            this.statsChannel = null
+        }
+
+        if (this.enabled) {
             if (this.updateIntervalId == null) {
                 this.updateIntervalId = setInterval(this.updateLocalStats.bind(this), 1000)
             }
@@ -158,6 +170,9 @@ export class StreamStats {
         this.enabled = enabled
 
         this.checkEnabled()
+    }
+    getRecentBrowserRtt(): number | undefined {
+        return performance.now() - this.browserRttAt < 3000 ? this.statsData.browserRtt ?? undefined : undefined
     }
     isEnabled(): boolean {
         return this.enabled
@@ -199,6 +214,7 @@ export class StreamStats {
             this.statsData.avgStreamerProcessingTimeMs = msg.Video.avg_streamer_processing_time_ms
         } else if ("BrowserRtt" in msg) {
             this.statsData.browserRtt = msg.BrowserRtt.rtt_ms
+            this.browserRttAt = performance.now()
         }
     }
 
@@ -239,6 +255,10 @@ export class StreamStats {
         }
 
         this.statsData.audio = stats
+    }
+
+    setRequestedBitrate(bitrateKbps: number): void {
+        this.statsData.requestedBitrateKbps = bitrateKbps
     }
 
     setVideoInfo(codec: string, width: number, height: number, fps: number) {

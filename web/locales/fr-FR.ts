@@ -63,6 +63,7 @@ export const frFr: Translations = {
         down: "Bas",
         video: "Vidéo",
         bitrate: "Débit (Kbps)",
+        adaptiveQuality: "Débit adaptatif",
         fps: "Ips",
         videoSize: "Taille vidéo",
         native: "native",

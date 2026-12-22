@@ -129,6 +129,11 @@ function buildRequest(api: Api, endpoint: string, method: string, init?: ApiFetc
     return [url, request]
 }
 
+export function apiQualityProbe(api: Api, signal: AbortSignal): Promise<Response> {
+    const [url, request] = buildRequest(api, "/host/quality-probe", GET)
+    return fetch(url, { ...request, signal, cache: "no-store", redirect: "error" })
+}
+
 export class FetchError extends Error {
     private response?: Response
 

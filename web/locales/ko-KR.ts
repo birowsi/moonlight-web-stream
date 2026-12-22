@@ -63,6 +63,7 @@ export const koKR: Translations = {
         down: "아래",
         video: "비디오",
         bitrate: "비트레이트 (Kbps)",
+        adaptiveQuality: "연결에 맞춰 비트레이트 자동 조절",
         fps: "프레임 (FPS)",
         videoSize: "해상도 설정",
         native: "기본값",

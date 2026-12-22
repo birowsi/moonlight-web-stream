@@ -63,6 +63,7 @@ export const zhCN: Translations = {
         down: "下",
         video: "视频",
         bitrate: "码率 (Kbps)",
+        adaptiveQuality: "自适应码率",
         fps: "帧率",
         videoSize: "视频分辨率",
         native: "原生",

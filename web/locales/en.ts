@@ -61,6 +61,7 @@ export const en = {
         down: "Down",
         video: "Video",
         bitrate: "Bitrate (Kbps)",
+        adaptiveQuality: "Adaptive bitrate",
         fps: "Fps",
         videoSize: "Video Size",
         native: "native",

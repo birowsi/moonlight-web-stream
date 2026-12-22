@@ -9,6 +9,7 @@ import { SidebarEdge } from "./sidebar/index.js";
 export type Settings = {
     sidebarEdge: SidebarEdge,
     bitrate: number
+    adaptiveQuality: boolean
     videoFrameQueueSize: number
     videoSize: "720p" | "1080p" | "1440p" | "4k" | "native" | "custom"
     videoSizeCustom: {
@@ -185,6 +186,7 @@ export class StreamSettingsComponent implements Component {
 
     private streamHeader: HTMLHeadingElement = document.createElement("h3")
     private bitrate: InputComponent
+    private adaptiveQuality: InputComponent
     private fps: InputComponent
     private videoCodec: SelectComponent
     private forceVideoElementRenderer: InputComponent
@@ -264,6 +266,11 @@ export class StreamSettingsComponent implements Component {
         this.streamHeader.innerText = i.video
         this.divElement.appendChild(this.streamHeader)
 
+        this.adaptiveQuality = new InputComponent("adaptiveQuality", "checkbox", i.adaptiveQuality, {
+            checked: settings?.adaptiveQuality ?? defaultSettings_.adaptiveQuality,
+        })
+        this.adaptiveQuality.mount(this.divElement)
+
         // Bitrate
         this.bitrate = new InputComponent("bitrate", "number", i.bitrate, {
             defaultValue: defaultSettings_.bitrate.toString(),
@@ -276,6 +283,11 @@ export class StreamSettingsComponent implements Component {
         })
         this.bitrate.addChangeListener(this.onSettingsChange.bind(this))
         this.bitrate.mount(this.divElement)
+        this.bitrate.setEnabled(!this.adaptiveQuality.isChecked())
+        this.adaptiveQuality.addChangeListener(() => {
+            this.bitrate.setEnabled(!this.adaptiveQuality.isChecked())
+            this.onSettingsChange()
+        })
 
         // Fps
         this.fps = new InputComponent("fps", "number", i.fps, {
@@ -632,6 +644,7 @@ export class StreamSettingsComponent implements Component {
 
         settings.sidebarEdge = this.sidebarEdge.getValue() as any
         settings.bitrate = parseInt(this.bitrate.getValue())
+        settings.adaptiveQuality = this.adaptiveQuality.isChecked()
         settings.fps = parseInt(this.fps.getValue())
         settings.videoSize = this.videoSize.getValue() as any
         settings.videoSizeCustom = {
